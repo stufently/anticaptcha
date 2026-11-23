@@ -67,6 +67,7 @@ class UnifiedCaptchaSolver:
         from workers.solvers.recaptcha_v3 import RecaptchaV3Solver
         from workers.solvers.hcaptcha import HcaptchaSolver
         from workers.solvers.cloudflare import CloudflareTurnstileSolver
+        from workers.solvers.managed_challenge import CloudflareManagedSolver
         from workers.solvers.vk import VKCaptchaSolver
         from workers.solvers.funcaptcha import FunCaptchaSolver
         from workers.solvers.geetest import GeeTestSolver
@@ -104,6 +105,10 @@ class UnifiedCaptchaSolver:
         cloudflare_solver = CloudflareTurnstileSolver()
         cloudflare_solver.vision_classifier = self.vision_classifier
         SolverRegistry.register(CAPTCHAType.CLOUDFLARE_TURNSTILE, cloudflare_solver)
+
+        # Cloudflare Managed Challenge (без site_key, JavaScript challenge)
+        managed_solver = CloudflareManagedSolver()
+        SolverRegistry.register(CAPTCHAType.CLOUDFLARE_MANAGED, managed_solver)
 
         # VK
         vk_solver = VKCaptchaSolver()

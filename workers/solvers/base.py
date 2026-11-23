@@ -61,6 +61,7 @@ class CAPTCHAType:
     # Cloudflare
     HCAPTCHA = "hcaptcha"
     CLOUDFLARE_TURNSTILE = "cloudflare_turnstile"
+    CLOUDFLARE_MANAGED = "cloudflare_managed"  # Managed challenge (без site_key)
 
     # Social networks
     VK_CAPTCHA = "vk_captcha"
