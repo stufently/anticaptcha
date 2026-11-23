@@ -1,0 +1,50 @@
+# Site config for .github/site/build.py. Everything else comes from README.md.
+name = "Anticaptcha Service"
+title = "Anticaptcha Service — свой сервис решения CAPTCHA"
+headline = "Локальный сервис для решения CAPTCHA на ML-моделях"
+description = "Свой сервис вместо anti-captcha.com и capmonster.cloud: OCR, Turnstile, hCaptcha, reCAPTCHA, SmartCaptcha, слайдеры. FastAPI, Playwright, Docker, MIT."
+lang = "ru"
+keywords = ["решение капчи", "anticaptcha", "captcha solver", "turnstile solver", "recaptcha solver", "hcaptcha", "yandex smartcaptcha", "slider captcha", "playwright", "fastapi"]
+license = "MIT"
+license_url = "https://opensource.org/license/mit"
+category = "DeveloperApplication"
+os = "Linux (Docker, Kubernetes)"
+programming_language = "Python"
+eyebrow = "Open source · MIT · FastAPI · Playwright"
+download_url = "https://github.com/stufently/anticaptcha"
+
+# README "## <name>" sections shown on the home page, in this order (exact titles).
+landing_sections = ["Быстрый старт", "Типы задач"]
+
+# Руководства для пользователя; docs/STATE.md и docs/README.md — служебные, на сайт не идут.
+pages = ["DOCKER_COMPOSE.md", "chart/README.md", "docs/TRAINING_GUIDE.md"]
+docs_dir = ""
+
+features = [
+  "Image-to-text: классические текстовые CAPTCHA через OCR (EasyOCR).",
+  "Cloudflare Turnstile, hCaptcha и reCAPTCHA v3 — браузерные солверы на Playwright, проверены на тестовых ключах провайдеров.",
+  "reCAPTCHA v2: чекбокс и картиночный челлендж; челлендж решается только с включённым vision LLM.",
+  "Yandex SmartCaptcha и слайдер-CAPTCHA (AliExpress, Alibaba) с имитацией человеческого движения.",
+  "Режим render_mode=widget решает виджет провайдера, даже когда сайт клиента закрыт от IP воркера WAF-ом.",
+  "REST API на FastAPI с ключами пользователей, SQLite, отдельный воркер; запуск в Docker, docker compose или Helm-чартом.",
+]
+
+[[faq]]
+q = "Какие типы CAPTCHA решает сервис?"
+a = "image_text (OCR), Cloudflare Turnstile, hCaptcha (поток чекбокса), reCAPTCHA v3, reCAPTCHA v2, Yandex SmartCaptcha и слайдер-CAPTCHA. Ограничения по каждому типу — в таблице «Типы задач»."
+
+[[faq]]
+q = "Как запустить сервис?"
+a = "Соберите образ docker build -t anticaptcha . и запустите два контейнера: API сервер на порту 8000 и worker, оба с каталогом data и переменной ANTICAPTCHA_ADMIN_TOKEN."
+
+[[faq]]
+q = "Как получить API ключ?"
+a = "Регистрации нет: пользователя создаёт админ через CLI внутри контейнера (create-user, затем create-key) или через POST /api/v1/user с admin token. Ключ показывается один раз, в базе хранится только SHA-256."
+
+[[faq]]
+q = "Нужен ли GPU?"
+a = "Нет, модели работают на CPU, только медленнее."
+
+[[faq]]
+q = "Почему reCAPTCHA v2 на реальном сайте решается не всегда?"
+a = "Картиночный челлендж классифицирует vision LLM; без ключа солвер откатывается на локальную YOLO-модель, которая заметно слабее. Датацентровому IP Google почти всегда отвечает челленджем, поэтому успех не гарантирован и с ключом."
