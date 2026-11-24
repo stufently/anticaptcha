@@ -236,7 +236,7 @@ env:
   - name: ANTICAPTCHA_ADMIN_TOKEN        # воркеру перекрывается пустым значением
     valueFrom:
       secretKeyRef: {name: anticaptcha-secrets, key: admin-token, optional: true}
-  - name: BAILIAN_CODING_PLAN_API_KEY    # ключ vision LLM
+  - name: BAILIAN_TOKEN_PLAN_API_KEY     # ключ vision LLM (Alibaba Token Plan)
     valueFrom:
       secretKeyRef: {name: anticaptcha-secrets, key: bailian-api-key, optional: true}
 ```

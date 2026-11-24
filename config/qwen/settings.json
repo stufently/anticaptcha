@@ -1,29 +1,58 @@
 {
   "$version": 4,
   "model": {
-    "baseUrl": "https://coding-intl.dashscope.aliyuncs.com/v1",
-    "name": "kimi-k2.5"
+    "baseUrl": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+    "name": "qwen3.7-plus"
   },
   "modelProviders": {
     "openai": [
       {
-        "baseUrl": "https://coding-intl.dashscope.aliyuncs.com/v1",
+        "id": "qwen3.7-plus",
+        "name": "qwen3.7-plus (Token Plan, vision)",
+        "baseUrl": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+        "envKey": "BAILIAN_TOKEN_PLAN_API_KEY",
         "capabilities": {
           "reasoning": {
-            "disableField": "enable_thinking",
             "thinking": false,
-            "toggleOnly": true
+            "toggleOnly": true,
+            "disableField": "enable_thinking"
           }
         },
-        "envKey": "BAILIAN_CODING_PLAN_API_KEY",
         "generationConfig": {
-          "contextWindowSize": 128000,
+          "contextWindowSize": 1000000,
           "modalities": {
             "image": true
           }
+        }
+      },
+      {
+        "id": "qwen3.8-max",
+        "name": "qwen3.8-max (Token Plan, vision)",
+        "baseUrl": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+        "envKey": "BAILIAN_TOKEN_PLAN_API_KEY",
+        "capabilities": {
+          "reasoning": {
+            "thinking": true,
+            "efforts": [
+              "low",
+              "medium",
+              "xhigh"
+            ],
+            "defaultEffort": "low",
+            "canDisable": false,
+            "disableField": "reasoning_effort"
+          }
         },
-        "id": "kimi-k2.5",
-        "name": "Kimi K2.5 (Vision)"
+        "generationConfig": {
+          "extra_body": {
+            "enable_thinking": true
+          },
+          "thinkingMandatory": true,
+          "contextWindowSize": 1000000,
+          "modalities": {
+            "image": true
+          }
+        }
       }
     ]
   },

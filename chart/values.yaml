@@ -189,7 +189,7 @@ env:
         name: anticaptcha-secrets
         key: admin-token
         optional: true
-  - name: BAILIAN_CODING_PLAN_API_KEY
+  - name: BAILIAN_TOKEN_PLAN_API_KEY
     valueFrom:
       secretKeyRef:
         name: anticaptcha-secrets

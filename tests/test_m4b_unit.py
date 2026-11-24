@@ -240,6 +240,7 @@ def vision(tmp_path):
     classifier.temp_dir = tmp_path
     classifier.enabled = True
     classifier.vision_model = 'offline-model'
+    classifier.backend_names = ['qwen']
     return classifier
 
 

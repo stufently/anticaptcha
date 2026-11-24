@@ -1,5 +1,5 @@
 """Configuration settings for anticaptcha service"""
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 from pathlib import Path
 from typing import Optional
@@ -66,9 +66,20 @@ class Settings(BaseSettings):
     # Logging
     log_level: str = "INFO"
 
-    # Vision LLM
-    vision_model: str = "kimi-k2.5"
-    bailian_api_key: Optional[str] = None  # BAILIAN_CODING_PLAN_API_KEY
+    # Vision LLM: backends tried in this order (qwen, claude, codex); a backend
+    # without its CLI or credential is skipped, an empty list disables vision
+    vision_backends: str = "qwen,claude,codex"
+    vision_model: str = "qwen3.7-plus"  # qwen on the Alibaba Token Plan
+    bailian_api_key: Optional[str] = None  # or BAILIAN_TOKEN_PLAN_API_KEY
+    claude_vision_model: str = "sonnet"
+    codex_vision_model: str = ""  # empty: the codex CLI default
+    vision_timeout: float = Field(90.0, gt=0, le=600)  # seconds per backend call
+
+    @field_validator("vision_backends")
+    @classmethod
+    def _check_vision_backends(cls, value: str) -> str:
+        from workers.classifiers.vision_backends import parse_backend_list
+        return ",".join(parse_backend_list(value))
 
     class Config:
         env_file = ".env"

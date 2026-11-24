@@ -68,7 +68,7 @@ def install_fake_exec(monkeypatch, process):
 
 
 def make_classifier(monkeypatch):
-    monkeypatch.setenv("BAILIAN_CODING_PLAN_API_KEY", "test-key")
+    monkeypatch.setenv("BAILIAN_TOKEN_PLAN_API_KEY", "test-key")
     classifier = VisionLLMClassifier()
     assert classifier.enabled, "the classifier needs an API key to be testable"
     return classifier

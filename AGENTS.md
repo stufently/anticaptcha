@@ -23,8 +23,10 @@
   в реестре воркера их нет.
 - База — только SQLite (`ANTICAPTCHA_DATABASE_PATH`), один файл на общем томе
   API и воркера, режим WAL. Воркер — один процесс.
-- Настройки — `app/config.py`, переменные с префиксом `ANTICAPTCHA_`; ключ vision
-  LLM — `BAILIAN_CODING_PLAN_API_KEY`.
+- Настройки — `app/config.py`, переменные с префиксом `ANTICAPTCHA_`; vision LLM —
+  цепочка бэкендов `ANTICAPTCHA_VISION_BACKENDS` (`qwen` на Alibaba Token Plan с
+  ключом `BAILIAN_TOKEN_PLAN_API_KEY`, `claude`, `codex`),
+  `workers/classifiers/vision_backends.py`.
 - Образ — `Dockerfile` (Chromium, модели YOLO и EasyOCR внутри образа),
   `ghcr.io/stufently/anticaptcha`; Helm-чарт — `chart/`; локальный запуск —
   `docker-compose.yml` (`DOCKER_COMPOSE.md`).

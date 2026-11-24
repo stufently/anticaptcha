@@ -271,8 +271,13 @@ curl -X POST http://localhost:8000/api/v1/task \
 verify — 10 с; в динамической сетке — до 5 проходов кликов). По истечении
 дедлайна задача падает с `RuntimeError`, а не висит до общего таймаута воркера.
 
-reCAPTCHA v2: плитки челленджа классифицирует vision LLM, поэтому без
-`BAILIAN_CODING_PLAN_API_KEY` солвер откатывается на локальную YOLO-модель,
+reCAPTCHA v2: плитки челленджа классифицирует vision LLM — цепочка бэкендов
+`ANTICAPTCHA_VISION_BACKENDS` (по умолчанию `qwen,claude,codex`: qwen на Alibaba
+Token Plan с `BAILIAN_TOKEN_PLAN_API_KEY`; Claude Code с
+`CLAUDE_CODE_OAUTH_TOKEN` и Codex с `auth.json` — только там, где их CLI
+установлены, в образе их нет; подробности —
+`docs/specs/2026-11-24-vision-backends.md`). Без доступного бэкенда
+солвер откатывается на локальную YOLO-модель,
 которая на реальных снимках Google заметно слабее. Датацентровому IP Google
 почти всегда отвечает картиночным челленджем и может потребовать несколько
 раундов, так что успех на реальном сайте не гарантирован и с ключом. Тестовый

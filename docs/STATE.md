@@ -71,8 +71,10 @@ limits per type — README, «Типы задач»).
   SHA-256 verified; an optional `recaptcha_custom.pt` in `ANTICAPTCHA_MODELS_DIR`
   takes priority (`workers/classifiers/yolo.py`). Nothing is downloaded at runtime.
 - EasyOCR models — `/app/easyocr_models`, downloaded at build time.
-- Vision LLM (reCAPTCHA v2 tiles, SmartCaptcha text task) — external, needs
-  `BAILIAN_CODING_PLAN_API_KEY`.
+- Vision LLM (reCAPTCHA v2 tiles, SmartCaptcha text task) — external, a chain
+  of CLI backends (`ANTICAPTCHA_VISION_BACKENDS`): qwen on the Alibaba Token Plan
+  (`BAILIAN_TOKEN_PLAN_API_KEY`, in the image), Claude Code and Codex (only where
+  their CLIs and logins exist). See `docs/specs/2026-11-24-vision-backends.md`.
 
 ## Configuration
 

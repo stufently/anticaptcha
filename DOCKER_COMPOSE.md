@@ -72,7 +72,7 @@ Compose задаёт:
 | `ANTICAPTCHA_DATABASE_PATH` | `/app/data/anticaptcha.db` |
 | `ANTICAPTCHA_MODELS_DIR` | `/app/models` |
 | `ANTICAPTCHA_ADMIN_TOKEN` | из `.env` (только API) |
-| `BAILIAN_CODING_PLAN_API_KEY` | закомментирована; ключ vision LLM (картиночный челлендж reCAPTCHA v2, текстовое задание SmartCaptcha) |
+| `BAILIAN_TOKEN_PLAN_API_KEY` | закомментирована; ключ vision LLM на Alibaba Token Plan (картиночный челлендж reCAPTCHA v2, текстовое задание SmartCaptcha) |
 
 Остальное (таймаут задачи, квота активных задач на ключ, сроки хранения, лимиты
 тела и картинок) работает со значениями по умолчанию из `app/config.py`; смысл

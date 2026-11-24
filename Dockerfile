@@ -101,7 +101,7 @@ RUN wget -q https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov
       1f47a78bf100391c2a140b7ac73a1caae18c32779be7d310658112f7ac9aa78a /app/models/yolov8s.pt \
       | sha256sum -c -
 
-# Copy qw2 settings for Vision LLM
+# qwen settings for the vision LLM (Alibaba Token Plan, key from BAILIAN_TOKEN_PLAN_API_KEY)
 COPY config/qwen/settings.json /home/anticaptcha/.qwen/settings.json
 
 # Copy application code (filtered by .dockerignore)

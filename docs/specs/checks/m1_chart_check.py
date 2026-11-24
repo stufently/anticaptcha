@@ -115,7 +115,7 @@ def main():
     if api:
         check(secret_refs(api) == [] and secret_refs(wrk) == [], "[none] no secretRef in either")
         check(ADMIN in env_map(api), "[none] api env still has ANTICAPTCHA_ADMIN_TOKEN (default values)")
-        check("BAILIAN_CODING_PLAN_API_KEY" in env_map(wrk), "[none] worker env keeps BAILIAN_CODING_PLAN_API_KEY")
+        check("BAILIAN_TOKEN_PLAN_API_KEY" in env_map(wrk), "[none] worker env keeps BAILIAN_TOKEN_PLAN_API_KEY")
         we = env_map(wrk)
         check(we.get(HB_ENV, {}).get("value") == "/tmp/worker-heartbeat",
               f"[none] worker env {HB_ENV}=/tmp/worker-heartbeat, got {we.get(HB_ENV)}")

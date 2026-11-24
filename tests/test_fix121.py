@@ -5,6 +5,8 @@ import json
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from workers.classifiers.vision_llm import VisionLLMClassifier, _reap
 from workers.solvers import turnstile
 
@@ -109,7 +111,7 @@ class _FakeQwen:
 
 
 def _classify(monkeypatch, stdout):
-    monkeypatch.setenv("BAILIAN_CODING_PLAN_API_KEY", "test-key")
+    monkeypatch.setenv("BAILIAN_TOKEN_PLAN_API_KEY", "test-key")
 
     async def fake_exec(*cmd, **kwargs):
         return _FakeQwen(stdout)
@@ -135,22 +137,32 @@ def test_structured_answer_extra_fields_not_logged(monkeypatch, capsys):
 
 
 def test_text_answer_reasoning_not_logged(monkeypatch, capsys):
+    # numbers fished out of prose are a guess: the answer is refused (strict)
     stdout = json.dumps([_assistant(f"{SECRET} so the answer is [2, 5]")])
-    assert _classify(monkeypatch, stdout) == [2, 5]
+    with pytest.raises(ValueError, match="no tile list"):
+        _classify(monkeypatch, stdout)
     out = capsys.readouterr().out
     assert SECRET not in out
-    assert "2 tile(s) selected" in out
+    assert "chars" in out
+
+
+def test_strict_json_text_answer_accepted(monkeypatch, capsys):
+    stdout = json.dumps([_assistant('```json\n{"indices": [5, 2]}\n```')])
+    assert _classify(monkeypatch, stdout) == [2, 5]
+    assert "2 tile(s) selected" in capsys.readouterr().out
 
 
 def test_markdown_answer_strings_not_logged(monkeypatch, capsys):
     stdout = json.dumps([_assistant(f'```json\n["{SECRET}", 3]\n```')])
-    assert _classify(monkeypatch, stdout) == [3]
+    with pytest.raises(ValueError, match="invalid tile indices"):
+        _classify(monkeypatch, stdout)
     assert SECRET not in capsys.readouterr().out
 
 
 def test_unparsable_answer_not_logged(monkeypatch, capsys):
     stdout = json.dumps([_assistant(f"I cannot tell. {SECRET}")])
-    assert _classify(monkeypatch, stdout) == []
+    with pytest.raises(ValueError):
+        _classify(monkeypatch, stdout)
     out = capsys.readouterr().out
     assert SECRET not in out
     assert "chars" in out
@@ -165,11 +177,13 @@ def test_jsonl_first_line_not_logged(monkeypatch, capsys):
     assert SECRET not in capsys.readouterr().out
 
 
-def test_non_ascii_digit_strings_are_skipped_not_raised(monkeypatch):
-    monkeypatch.setenv("BAILIAN_CODING_PLAN_API_KEY", "test-key")
+def test_digit_strings_refuse_the_answer(monkeypatch):
+    monkeypatch.setenv("BAILIAN_TOKEN_PLAN_API_KEY", "test-key")
     classifier = VisionLLMClassifier()
-    # "\u00b2" (superscript two) passes str.isdigit() but int() rejects it with
-    # a ValueError that quotes the string; it must be dropped instead
-    response = json.dumps({"indices": ["\u00b212", "7", 2]})
-    assert classifier._parse_response(response) == [2, 7]
-    assert classifier._parse_response(json.dumps(["\u00b23", 1])) == [1]
+    # strict: only JSON integers count; a string (digit or "\u00b2" superscript)
+    # refuses the whole answer, and the error never quotes the model's string
+    for response in (json.dumps({"indices": ["\u00b212", "7", 2]}), json.dumps(["\u00b23", 1])):
+        with pytest.raises(ValueError) as caught:
+            classifier._parse_response(response)
+        assert "\u00b2" not in str(caught.value)
+    assert classifier._parse_response(json.dumps({"indices": [7, 2, 7]})) == [2, 7]

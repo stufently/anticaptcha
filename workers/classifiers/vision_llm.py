@@ -1,22 +1,40 @@
 #!/usr/bin/env python3
 """
-Vision LLM Classifier using Qwen Code (qw2) CLI
-Классифицирует CAPTCHA плитки с помощью консольного qw2
+Vision LLM classifier for CAPTCHA images.
 
-Два способа использования:
-1. Python SDK: from qwen_code_sdk import query
-2. CLI: qwen <prompt>
+A chain of CLI backends (qwen on the Alibaba Token Plan, Claude Code, Codex),
+tried in the order of ANTICAPTCHA_VISION_BACKENDS; see vision_backends.py and
+docs/specs/2026-11-24-vision-backends.md.
 """
 import asyncio
 import base64
 import json
 import os
+import shutil
 import signal
 import tempfile
 import uuid
 from pathlib import Path
 from typing import List, Dict, Any
 import subprocess
+
+from workers.classifiers.vision_backends import (
+    GRID_TILES,
+    TEXT_SCHEMA,
+    TILE_SCHEMA,
+    backend_available,
+    claude_command,
+    claude_input,
+    codex_command,
+    codex_schema,
+    parse_backend_list,
+    parse_claude_output,
+    parse_codex_output,
+    parse_indices,
+    parse_text,
+    run_cli,
+    strict_json,
+)
 
 # Try to import Qwen Code SDK
 try:
@@ -54,6 +72,13 @@ EXCLUDED_TOOLS = [
 # waits for the stdout/stderr pipes to close, so a grandchild that inherited
 # them could otherwise hang the worker forever after `kill()`.
 _REAP_TIMEOUT = 5.0
+
+# Env name the qwen settings.json reads the Token Plan key from (envKey).
+QWEN_KEY_ENV = "BAILIAN_TOKEN_PLAN_API_KEY"
+
+# Token Plan models answer in plain text unless told to use the schema tool,
+# and the CLI then ends with error_during_execution (checked on qwen3.7-plus).
+QWEN_TOOL_HINT = "Submit the answer by calling the structured_output tool; do not answer in plain text."
 
 TEXT_PROMPT = "Transcribe the Russian (Cyrillic) words in the CAPTCHA image exactly, letter by letter, in reading order along the curved baseline. Do not translate, do not autocorrect, keep original case, separate words with single spaces. Put only the transcription into the text field."
 
@@ -101,30 +126,36 @@ def _answer_summary(result) -> str:
     return "no tile list"
 
 
-def _is_digit_string(value) -> bool:
-    """ASCII digits only: `str.isdigit()` also accepts e.g. superscripts, which
-    `int()` rejects with a ValueError quoting the model's string."""
-    return isinstance(value, str) and value.isascii() and value.isdigit()
-
-
 class VisionLLMClassifier:
-    """Классификатор CAPTCHA с использованием qw2 CLI"""
+    """CAPTCHA vision classifier: a chain of CLI backends tried in order.
+
+    Backends (see `vision_backends.KNOWN_BACKENDS`): `qwen` on the Alibaba Token
+    Plan, `claude` (Claude Code headless), `codex` (`codex exec`). The order is
+    `ANTICAPTCHA_VISION_BACKENDS`; a backend whose CLI or credential is missing
+    is skipped. When all of them fail the last error propagates and the caller
+    falls back to its local classifier.
+    """
 
     def __init__(self):
         from app.config import settings
-        
+
         self.temp_dir = Path(tempfile.mkdtemp(prefix="captcha_vision_"))
         self.vision_model = settings.vision_model
-        self.api_key = settings.bailian_api_key or os.environ.get("BAILIAN_CODING_PLAN_API_KEY")
-        
-        # Check if Vision LLM is available
-        if not self.api_key:
-            print("⚠️ Vision LLM disabled: BAILIAN_CODING_PLAN_API_KEY not set")
-            print("   Hybrid classifier will use YOLO only")
-            self.enabled = False
+        self.claude_model = settings.claude_vision_model
+        self.codex_model = settings.codex_vision_model
+        self.timeout = settings.vision_timeout
+        self.api_key = settings.bailian_api_key or os.environ.get("BAILIAN_TOKEN_PLAN_API_KEY")
+
+        configured = parse_backend_list(settings.vision_backends)
+        self.backend_names = [name for name in configured if backend_available(name, self.api_key)]
+        skipped = [name for name in configured if name not in self.backend_names]
+        self.enabled = bool(self.backend_names)
+        if self.enabled:
+            print(f"✅ Vision LLM enabled: backends={','.join(self.backend_names)}"
+                  + (f" (unavailable: {','.join(skipped)})" if skipped else ""))
         else:
-            print(f"✅ Vision LLM enabled: model={self.vision_model}")
-            self.enabled = True
+            print(f"⚠️ Vision LLM disabled: no available backend among [{','.join(configured)}]")
+            print("   Hybrid classifier will use YOLO only")
 
     async def classify_tiles(
         self,
@@ -132,36 +163,16 @@ class VisionLLMClassifier:
         instruction: str,
         grid_size: str = "3x3"
     ) -> List[int]:
-        """
-        Классифицирует CAPTCHA плитки
-
-        Args:
-            image_bytes: Изображение CAPTCHA (PNG/JPEG)
-            instruction: Инструкция (например, "Select all bicycles")
-            grid_size: Размер сетки ("3x3", "4x4", "2x3")
-
-        Returns:
-            Список индексов плиток для клика (например, [0, 3, 6])
-        """
-        # Check if Vision LLM is enabled
+        """Tile indices to click, e.g. [0, 3, 6] for "Select all bicycles"."""
         if not self.enabled:
             raise VisionLLMDisabledError("Vision LLM is disabled (no API key)")
-        
-        # 1. Сохраняем изображение во временный файл с уникальным именем
-        unique_id = str(uuid.uuid4())[:8]
-        image_path = self.temp_dir / f"captcha_{unique_id}.png"
+        tiles = GRID_TILES.get(grid_size, GRID_TILES["3x3"])
+        image_path = self.temp_dir / f"captcha_{uuid.uuid4().hex[:8]}.png"
         try:
-            with open(image_path, "wb") as f:
-                f.write(image_bytes)
-
-            # 2. Формируем prompt для qw2
+            image_path.write_bytes(image_bytes)
             prompt = self._build_prompt(instruction, grid_size)
-
-            # 3. Вызываем qw2 для классификации
-            result = await self._call_qwen_cli(image_path, prompt)
-
-            # 4. Парсим результат
-            return self._parse_response(result)
+            return await self._ask(image_path, prompt, TILE_SCHEMA,
+                                   lambda response: self._parse_response(response, tiles))
         finally:
             # Картинка и инструкция пришли со страницы, которую контролирует
             # атакующий: не оставлять их на диске ни при успехе, ни при
@@ -173,26 +184,33 @@ class VisionLLMClassifier:
         if not self.enabled:
             raise VisionLLMDisabledError("Vision LLM is disabled (no API key)")
         image_path = self.temp_dir / f"captcha_{uuid.uuid4().hex[:8]}.png"
-        schema = {
-            "type": "object",
-            "properties": {"text": {"type": "string", "maxLength": 80}},
-            "required": ["text"],
-        }
         try:
             image_path.write_bytes(image_bytes)
-            response = await self._call_qwen_cli(image_path, TEXT_PROMPT, schema=schema)
-            try:
-                result = json.loads(response)
-            except (json.JSONDecodeError, TypeError):
-                raise ValueError("vision LLM returned no text") from None
-            text = result.get("text") if isinstance(result, dict) else None
-            if not isinstance(text, str) or not text.strip():
-                raise ValueError("vision LLM returned no text")
-            text = text.strip()
+            text = await self._ask(image_path, TEXT_PROMPT, TEXT_SCHEMA, parse_text)
             print(f"Vision LLM: read {len(text)} text chars")
             return text
         finally:
             image_path.unlink(missing_ok=True)
+
+    async def _ask(self, image_path: Path, prompt: str, schema: dict, parse):
+        """Backends in order; the first answer that passes `parse` wins."""
+        if not self.backend_names:
+            raise VisionLLMDisabledError("Vision LLM is disabled (no API key)")
+        last_error = None
+        for name in self.backend_names:
+            call = getattr(self, f"_call_{name}_cli")
+            try:
+                result = parse(await call(image_path, prompt, schema))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # type only: the message may quote the attacker-shaped answer
+                print(f"⚠️ vision backend {name} failed: {type(exc).__name__}", flush=True)
+                last_error = exc
+                continue
+            print(f"Vision LLM: answer from {name}")
+            return result
+        raise last_error
 
     def _build_prompt(self, instruction: str, grid_size: str) -> str:
         """Создает prompt для vision model"""
@@ -210,43 +228,55 @@ Analyze this CAPTCHA image and identify which tiles contain the requested object
 Instructions:
 - The image is divided into {grid_info.get(grid_size, grid_info['3x3'])}
 - Task: {instruction}
-- Return ONLY a JSON array with tile indices to click
+- Answer with the tile indices to click in the "indices" array
 - Example: [0, 3, 6] means click tiles 0, 3, and 6
-- If no tiles match, return: []
-- Do NOT include explanations, only the JSON array
-
-JSON response:"""
+- If no tiles match, answer with an empty array
+- Do NOT include explanations"""
 
         return prompt
 
+    async def _call_claude_cli(self, image_path: Path, prompt: str, schema=None) -> str:
+        """Claude Code headless: the image as a content block, no tools, private config dir."""
+        config_dir = self.temp_dir / f"claude_{uuid.uuid4().hex}"
+        config_dir.mkdir(mode=0o700)
+        try:
+            env = dict(os.environ, CLAUDE_CONFIG_DIR=str(config_dir))
+            rc, output = await run_cli(
+                claude_command(schema or TILE_SCHEMA, self.claude_model),
+                stdin=claude_input(image_path.read_bytes(), "The attached image is a CAPTCHA. " + prompt),
+                timeout=self.timeout, cwd=str(config_dir), env=env,
+            )
+            return parse_claude_output(output)
+        finally:
+            shutil.rmtree(config_dir, ignore_errors=True)
+
+    async def _call_codex_cli(self, image_path: Path, prompt: str, schema=None) -> str:
+        """`codex exec` with the image attached, read-only sandbox, tool features off."""
+        workdir = self.temp_dir / f"codex_{uuid.uuid4().hex}"
+        workdir.mkdir(mode=0o700)
+        try:
+            schema_file = workdir / "schema.json"
+            schema_file.write_text(json.dumps(codex_schema(schema or TILE_SCHEMA)), encoding="utf-8")
+            rc, output = await run_cli(
+                codex_command(str(workdir), str(image_path), str(schema_file), self.codex_model),
+                stdin=("The attached image is a CAPTCHA. " + prompt).encode("utf-8"),
+                timeout=self.timeout, cwd=str(workdir),
+            )
+            return parse_codex_output(output)
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
     async def _call_qwen_cli(self, image_path: Path, prompt: str, schema=None) -> str:
         """
-        Вызывает qw2 CLI для классификации изображения
+        qwen CLI (Alibaba Token Plan) с --json-schema для структурированного вывода.
 
-        Использует qwen CLI с --json-schema для структурированного вывода.
         Картинка уходит в запрос как вложение (@путь + --include-directories),
         инструментов у модели нет: содержимое страницы считается враждебным.
+        Возвращает JSON ответа или "{}", если строгого JSON в выводе нет.
         """
-        custom_schema = schema is not None
+        schema = schema if schema is not None else TILE_SCHEMA
         schema_file = self.temp_dir / f"schema_{uuid.uuid4().hex}.json"
         try:
-            # Создаем JSON schema для структурированного ответа
-            schema = schema if custom_schema else {
-                "type": "object",
-                "properties": {
-                    "indices": {
-                        "type": "array",
-                        "items": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "maximum": 15
-                        },
-                        "description": "Array of tile indices to click"
-                    }
-                },
-                "required": ["indices"]
-            }
-
             with open(schema_file, "w") as f:
                 json.dump(schema, f)
 
@@ -257,13 +287,14 @@ JSON response:"""
             # любое действие, --core-tools structured_output оставляет ровно
             # один инструмент (ответ по схеме), --exclude-tools снимает
             # остальные, включая tool_call, через который достижимы agent,
-            # web_fetch и cron_*.
+            # web_fetch и cron_*. Модели Token Plan без явной просьбы вызвать
+            # structured_output отвечают прозой, и CLI отдаёт ошибку.
             absolute_image_path = str(image_path.resolve())
 
             cmd = [
                 "qwen",
                 "-m", self.vision_model,  # Use configured vision model
-                f"Analyze the CAPTCHA image at @{absolute_image_path}. {prompt}",
+                f"Analyze the CAPTCHA image at @{absolute_image_path}. {prompt}\n{QWEN_TOOL_HINT}",
                 "--include-directories", str(self.temp_dir),
                 "--json-schema", f"@{schema_file}",
                 "--output-format", "json",
@@ -276,20 +307,24 @@ JSON response:"""
 
             print(f"🔍 Calling qwen with model={self.vision_model}, image: {image_path}")
 
-            # Run subprocess with timeout. The child inherits our environment:
-            # the YOLO warning suppression is gone together with the modes that
-            # auto-approved actions.
+            # The key may come as ANTICAPTCHA_BAILIAN_API_KEY: hand it to the
+            # CLI under the name its settings.json reads (envKey).
+            env = None
+            if getattr(self, "api_key", None) and os.environ.get(QWEN_KEY_ENV) != self.api_key:
+                env = dict(os.environ, **{QWEN_KEY_ENV: self.api_key})
+
             process = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=True,
+                env=env,
             )
 
-            # Add Python-level timeout (Claude's finding #1). Both handlers
-            # kill the child's process group and reap it with a bound: `kill()`
-            # alone leaves a zombie (timeout) or a live qwen process holding the
-            # image (cancellation, which the outer `except Exception` never sees).
+            # Both handlers kill the child's process group and reap it with a
+            # bound: `kill()` alone leaves a zombie (timeout) or a live qwen
+            # process holding the image (cancellation, which the outer
+            # `except Exception` never sees).
             try:
                 stdout, stderr = await asyncio.wait_for(
                     process.communicate(),
@@ -303,131 +338,55 @@ JSON response:"""
                 await _reap(process)
                 raise
 
-            # Parse JSON output
             output = stdout.decode().strip()
             print(f"📥 Received output from qwen ({len(output)} bytes, exit code: {process.returncode})")
 
-            # qwen may exit with code 1 even when successful (warnings, etc.)
-            # We check if we have valid output with structured_result
-
-            # Parse the entire output as JSON
-            # The output can be either:
-            # 1. A JSON array of events: [{"type":...}, {"type":...}]
-            # 2. JSONL: one JSON object per line
-
-            result_found = False
+            # The output is a JSON array of events or JSONL. qwen may exit with
+            # 1 next to a usable answer, so the exit code alone decides nothing.
             last_assistant_text = None
-
             try:
-                # Try to parse as a single JSON array
                 if output.startswith('['):
                     events = json.loads(output)
-                    print(f"   Parsed as JSON array with {len(events)} events")
                 else:
-                    # Try to parse as JSONL
-                    events = []
-                    for line in output.split('\n'):
-                        if line.strip():
-                            events.append(json.loads(line))
-                    print(f"   Parsed as JSONL with {len(events)} events")
-
-                # Process events
-                for data in events:
-                    if not isinstance(data, dict):
-                        continue
-
-                    # Check for structured result
-                    if data.get('type') == 'result' and 'structured_result' in data:
-                        result = data['structured_result']
-                        if custom_schema:
-                            text = result.get('text') if isinstance(result, dict) else None
-                            print(f"✅ qwen response (structured): {len(text) if isinstance(text, str) else 0} text chars")
-                        else:
-                            print(f"✅ qwen response (structured): {_answer_summary(result)}")
-                        result_found = True
-                        return json.dumps(result)
-
-                    # Also capture last assistant text message (in case structured_output failed)
-                    if data.get('type') == 'assistant' and 'message' in data:
-                        message = data['message']
-                        if isinstance(message, dict) and 'content' in message:
-                            content = message['content']
-                            if isinstance(content, list):
-                                for item in content:
-                                    if isinstance(item, dict) and item.get('type') == 'text':
-                                        last_assistant_text = item.get('text', '')
-                                        print(f"   Found assistant text ({len(last_assistant_text)} chars)")
-
+                    events = [json.loads(line) for line in output.split('\n') if line.strip()]
             except json.JSONDecodeError as e:
-                print(f"⚠️ Failed to parse output as JSON: {e}")
+                print(f"⚠️ Failed to parse qwen output as JSON: {e.msg}")
                 return "{}"
 
-            # If no structured result, try to parse last assistant text as JSON
-            if not result_found and last_assistant_text:
-                print(f"⚠️ No structured_result found, parsing assistant text ({len(last_assistant_text)} chars)")
+            for data in events:
+                if not isinstance(data, dict):
+                    continue
+                if data.get('type') == 'result' and isinstance(data.get('structured_result'), (dict, list)):
+                    result = data['structured_result']
+                    if 'text' in schema.get('properties', {}):
+                        text = result.get('text') if isinstance(result, dict) else None
+                        print(f"✅ qwen response (structured): {len(text) if isinstance(text, str) else 0} text chars")
+                    else:
+                        print(f"✅ qwen response (structured): {_answer_summary(result)}")
+                    return json.dumps(result)
+                if data.get('type') == 'assistant' and isinstance(data.get('message'), dict):
+                    content = data['message'].get('content')
+                    for item in content if isinstance(content, list) else []:
+                        if isinstance(item, dict) and item.get('type') == 'text':
+                            last_assistant_text = item.get('text', '')
+                            print(f"   Found assistant text ({len(last_assistant_text)} chars)")
 
-                # Try multiple methods to extract JSON array
-                text = last_assistant_text.strip()
-
-                # Method 1: Extract from markdown code block
-                import re
-                if custom_schema:
-                    block = re.search(r'```(?:json)?\s*\n?(.*?)\s*```', text, re.DOTALL)
-                    candidates = [block.group(1), text] if block else [text]
-                    for candidate in candidates:
-                        try:
-                            result = json.loads(candidate)
-                        except json.JSONDecodeError:
-                            continue
-                        if isinstance(result, dict):
-                            return json.dumps(result)
-                    return "{}"
-
-                markdown_json = re.search(r'```(?:json)?\s*\n?(\[.*?\])\s*\n?```', text, re.DOTALL)
-                if markdown_json:
-                    try:
-                        indices = json.loads(markdown_json.group(1))
-                        if isinstance(indices, list):
-                            result = {"indices": indices}
-                            print(f"✅ qwen response (from markdown): {_answer_summary(result)}")
-                            return json.dumps(result)
-                    except json.JSONDecodeError:
-                        pass
-
-                # Method 2: Find JSON array anywhere in text
-                json_arrays = re.findall(r'\[[\d\s,]+\]', text)
-                if json_arrays:
-                    # Try the last JSON array (usually the final answer)
-                    for json_str in reversed(json_arrays):
-                        try:
-                            indices = json.loads(json_str)
-                            if isinstance(indices, list) and all(isinstance(i, int) for i in indices):
-                                result = {"indices": indices}
-                                print(f"✅ qwen response (from text): {_answer_summary(result)}")
-                                return json.dumps(result)
-                        except json.JSONDecodeError:
-                            continue
-
-                # Method 3: Try to parse entire text as JSON
-                try:
-                    indices = json.loads(text)
-                    if isinstance(indices, list):
-                        result = {"indices": indices}
-                        print(f"✅ qwen response (parsed): {_answer_summary(result)}")
-                        return json.dumps(result)
-                except (json.JSONDecodeError, ValueError) as e:
-                    print(f"⚠️ Failed to parse text as JSON: {e}")
-
-            print(f"⚠️ No structured_result found in output")
-            print(f"   Last assistant text: {len(last_assistant_text or '')} chars")
+            # No structured result: only an answer that is JSON as a whole
+            # counts. Numbers fished out of prose would be a guess.
+            parsed = strict_json(last_assistant_text)
+            if isinstance(parsed, (dict, list)):
+                print(f"⚠️ qwen answered in text: strict JSON ({_answer_summary(parsed)})")
+                return json.dumps(parsed)
+            print(f"⚠️ No structured_result found in output "
+                  f"(last assistant text: {len(last_assistant_text or '')} chars)")
             return "{}"
 
         except FileNotFoundError as e:
             print(f"❌ qwen command not found: {e}")
             raise RuntimeError("qwen CLI not installed - cannot classify CAPTCHA")
         except Exception as e:
-            print(f"❌ qwen call failed: {e}")
-            raise RuntimeError(f"Vision LLM classification failed: {e}")
+            print(f"❌ qwen call failed: {type(e).__name__}")
+            raise RuntimeError(f"Vision LLM classification failed: {type(e).__name__}")
         finally:
             schema_file.unlink(missing_ok=True)
 
@@ -445,41 +404,9 @@ JSON response:"""
         # Raise exception instead of returning empty list
         raise RuntimeError("qwen CLI not available - cannot classify CAPTCHA")
 
-    def _parse_response(self, response: str) -> List[int]:
-        """Парсит JSON ответ от vision model и удаляет дубликаты"""
-
-        try:
-            # Try to parse as JSON
-            data = json.loads(response.strip())
-
-            # If it's a dict with "indices" key (from structured output)
-            if isinstance(data, dict) and "indices" in data:
-                indices = data["indices"]
-                if isinstance(indices, list):
-                    # Remove duplicates (Codex's finding #3)
-                    unique_indices = list(set([int(x) for x in indices if isinstance(x, int) or _is_digit_string(x)]))
-                    return sorted(unique_indices)
-
-            # If it's a dict, try to extract the array
-            if isinstance(data, dict):
-                data = data.get("objects", data.get("tiles", data.get("answer", [])))
-
-            # If it's already a list of integers
-            if isinstance(data, list):
-                # Remove duplicates
-                unique_indices = list(set([int(x) for x in data if isinstance(x, int) or _is_digit_string(x)]))
-                return sorted(unique_indices)
-
-            return []
-
-        except json.JSONDecodeError:
-            # Try to extract numbers from text
-            import re
-            numbers = re.findall(r'\b\d+\b', response)
-
-            # Filter to valid tile indices
-            max_tiles = 16  # Max for 4x4 grid
-            return [int(n) for n in numbers if 0 <= int(n) < max_tiles]
+    def _parse_response(self, response: str, tiles: int = 16) -> List[int]:
+        """Strict: an in-range integer list or ValueError (the next backend tries)."""
+        return parse_indices(response, tiles)
 
     def cleanup(self):
         """Удаляет временные файлы"""

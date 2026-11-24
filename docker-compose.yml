@@ -14,7 +14,7 @@ services:
       - ANTICAPTCHA_LOG_LEVEL=INFO
       - ANTICAPTCHA_ADMIN_TOKEN=${ANTICAPTCHA_ADMIN_TOKEN:-}
       # Optional: Vision LLM key (reCAPTCHA v2 tiles, SmartCaptcha text task)
-      # - BAILIAN_CODING_PLAN_API_KEY=${BAILIAN_CODING_PLAN_API_KEY}
+      # - BAILIAN_TOKEN_PLAN_API_KEY=${BAILIAN_TOKEN_PLAN_API_KEY}
     volumes:
       - anticaptcha-data:/app/data
       - ./workers:/app/workers:ro
@@ -44,7 +44,7 @@ services:
       # No ANTICAPTCHA_ADMIN_TOKEN: the worker opens client pages in a browser
       # and never needs the API-only admin credential (as in the Helm chart)
       # Optional: Vision LLM key (reCAPTCHA v2 tiles, SmartCaptcha text task)
-      # - BAILIAN_CODING_PLAN_API_KEY=${BAILIAN_CODING_PLAN_API_KEY}
+      # - BAILIAN_TOKEN_PLAN_API_KEY=${BAILIAN_TOKEN_PLAN_API_KEY}
     volumes:
       - anticaptcha-data:/app/data
       - ./workers:/app/workers:ro

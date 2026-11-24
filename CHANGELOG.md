@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+### Added — 2026-11-24
+- Vision LLM: цепочка бэкендов `ANTICAPTCHA_VISION_BACKENDS` (по умолчанию
+  `qwen,claude,codex`). Новые бэкенды `claude` (`claude -p`, картинка блоком
+  через stream-json, без инструментов и MCP, свой пустой `CLAUDE_CONFIG_DIR`,
+  ключ `CLAUDE_CODE_OAUTH_TOKEN`) и `codex` (`codex exec -i`, `read-only`,
+  выключены все tool-фичи, включая `shell_tool`). Бэкенд без CLI или
+  креденшла пропускается; в образе есть только `qwen`. Настройки
+  `ANTICAPTCHA_CLAUDE_VISION_MODEL`, `ANTICAPTCHA_CODEX_VISION_MODEL`,
+  `ANTICAPTCHA_VISION_TIMEOUT`; спека — `docs/specs/2026-11-24-vision-backends.md`.
+
+### Changed — 2026-11-24
+- qwen переведён с Alibaba Coding Plan на Token Plan: `config/qwen/settings.json`
+  (`qwen3.7-plus` по умолчанию и `qwen3.8-max`, image-модальность), ключ
+  `BAILIAN_TOKEN_PLAN_API_KEY` (или `ANTICAPTCHA_BAILIAN_API_KEY` — CLI получает
+  его под нужным именем). Промпт просит вызвать `structured_output`: без этого
+  модели Token Plan отвечают прозой.
+- Ответ модели разбирается строго: принимается только JSON по схеме (индексы —
+  целые в пределах сетки, текст — непустая строка). Проза, числа из прозы,
+  строки-цифры, индекс вне сетки — отказ, картинку получает следующий бэкенд;
+  раньше такой ответ превращался в угаданный или пустой список плиток.
+
+### Removed — 2026-11-24
+- Coding Plan: `BAILIAN_CODING_PLAN_API_KEY`, `kimi-k2.5`, baseUrl coding-intl.
+
 ## [1.3.6] — 2026-11-16
 
 ### Fixed — 2026-11-16
