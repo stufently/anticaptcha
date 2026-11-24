@@ -195,8 +195,8 @@ inclusive: `max_active_tasks_per_key=0` still means "no limit".
 
 - Backends tried in order `ANTICAPTCHA_VISION_BACKENDS` (default
   `qwen,claude,codex`); unavailable ones (no CLI / no credential) are skipped.
-- Per backend call: `ANTICAPTCHA_VISION_TIMEOUT` (default 90 s, 0 < t ≤ 600) for
-  claude and codex; qwen keeps 90 s in Python and `--max-wall-time 60s` in the CLI.
+- Per backend call: `ANTICAPTCHA_VISION_TIMEOUT` (default 90 s, 0 < t ≤ 600);
+  qwen also has `--max-wall-time 60s` in the CLI.
   A full chain can take up to the sum; solver deadlines cancel it earlier, and
   cancellation kills the CLI process group.
 - Answers are strict JSON: tile indices are integers inside the grid (`3x3` → 9,

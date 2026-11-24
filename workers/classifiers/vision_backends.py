@@ -36,9 +36,11 @@ TEXT_SCHEMA = {
 
 # `--sandbox read-only` alone still lets the shell tool read local files (checked
 # on codex-cli 0.172.0: the model printed a file it was asked for), so every
-# feature that hands the model a tool is switched off by name.
+# feature that hands the model a tool is switched off by name. `view_image`
+# opens any local image by path and leaves no item in the event stream.
 CODEX_DISABLED_FEATURES = (
     "shell_tool",
+    "view_image",
     "apps",
     "plugins",
     "browser_use",
@@ -76,6 +78,12 @@ def parse_backend_list(value) -> list:
     if len(set(names)) != len(names):
         raise ValueError("vision backends must not repeat")
     return names
+
+
+def neutralize_instruction(instruction) -> str:
+    """Page text goes into the prompt: qwen expands `@path` anywhere in it into a
+    file attachment, so no `@` may survive."""
+    return str(instruction).replace("@", "(at)")
 
 
 def strict_json(text):
@@ -116,6 +124,8 @@ def parse_text(response) -> str:
     text = data.get("text") if isinstance(data, dict) else None
     if not isinstance(text, str) or not text.strip():
         raise ValueError("vision LLM returned no text")
+    if len(text.strip()) > TEXT_SCHEMA["properties"]["text"]["maxLength"]:
+        raise ValueError("vision LLM text is too long")
     return text.strip()
 
 
@@ -137,7 +147,7 @@ def codex_home() -> Path:
 
 def backend_available(name: str, qwen_key) -> bool:
     if name == "qwen":
-        return bool(qwen_key)
+        return bool(qwen_key and shutil.which("qwen"))
     if name == "claude":
         return bool(shutil.which("claude") and os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))
     if name == "codex":
@@ -223,8 +233,10 @@ def claude_input(image_bytes: bytes, prompt: str) -> bytes:
     return (json.dumps(message) + "\n").encode("utf-8")
 
 
-def parse_claude_output(output: str) -> str:
+def parse_claude_output(output: str, returncode: int = 0) -> str:
     """JSON of the structured answer; a tool or MCP server in the session refuses it."""
+    if returncode != 0:
+        raise RuntimeError(f"claude exited with {returncode}")
     events = _events(output)
     init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), None)
     if init is None or init.get("tools") != [CLAUDE_ONLY_TOOL] or init.get("mcp_servers"):
@@ -270,7 +282,9 @@ def codex_schema(schema: dict) -> dict:
     return dict(schema, additionalProperties=False)
 
 
-def parse_codex_output(output: str) -> str:
+def parse_codex_output(output: str, returncode: int = 0) -> str:
+    if returncode != 0:
+        raise RuntimeError(f"codex exited with {returncode}")
     events = _events(output)
     answer = None
     completed = False

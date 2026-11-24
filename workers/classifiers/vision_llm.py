@@ -25,6 +25,7 @@ from workers.classifiers.vision_backends import (
     backend_available,
     claude_command,
     claude_input,
+    neutralize_instruction,
     codex_command,
     codex_schema,
     parse_backend_list,
@@ -170,7 +171,7 @@ class VisionLLMClassifier:
         image_path = self.temp_dir / f"captcha_{uuid.uuid4().hex[:8]}.png"
         try:
             image_path.write_bytes(image_bytes)
-            prompt = self._build_prompt(instruction, grid_size)
+            prompt = self._build_prompt(neutralize_instruction(instruction), grid_size)
             return await self._ask(image_path, prompt, TILE_SCHEMA,
                                    lambda response: self._parse_response(response, tiles))
         finally:
@@ -246,7 +247,7 @@ Instructions:
                 stdin=claude_input(image_path.read_bytes(), "The attached image is a CAPTCHA. " + prompt),
                 timeout=self.timeout, cwd=str(config_dir), env=env,
             )
-            return parse_claude_output(output)
+            return parse_claude_output(output, rc)
         finally:
             shutil.rmtree(config_dir, ignore_errors=True)
 
@@ -262,7 +263,7 @@ Instructions:
                 stdin=("The attached image is a CAPTCHA. " + prompt).encode("utf-8"),
                 timeout=self.timeout, cwd=str(workdir),
             )
-            return parse_codex_output(output)
+            return parse_codex_output(output, rc)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
@@ -325,13 +326,11 @@ Instructions:
             # bound: `kill()` alone leaves a zombie (timeout) or a live qwen
             # process holding the image (cancellation, which the outer
             # `except Exception` never sees).
+            timeout = getattr(self, "timeout", 90.0)  # default 90: 60s qwen + 30s buffer
             try:
-                stdout, stderr = await asyncio.wait_for(
-                    process.communicate(),
-                    timeout=90.0  # 90 seconds Python timeout (60s qwen + 30s buffer)
-                )
+                stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
             except asyncio.TimeoutError:
-                print(f"❌ qwen process timed out after 90 seconds")
+                print(f"❌ qwen process timed out after {timeout} seconds")
                 await _reap(process)
                 raise RuntimeError("Vision LLM classification timed out")
             except asyncio.CancelledError:

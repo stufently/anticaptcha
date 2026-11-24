@@ -17,7 +17,7 @@ clear error for SmartCaptcha text).
 | `codex` | `codex exec` | `auth.json` in `$CODEX_HOME` (default `~/.codex`) | no |
 | GPT-vision (ChatGPT web gateway) | — | — | not implemented, see below |
 
-A backend is *available* when its CLI is on `PATH` and its credential is
+A backend (qwen included) is *available* when its CLI is on `PATH` and its credential is
 present; unavailable ones are skipped silently at start-up (one log line).
 
 ## Selection
@@ -30,7 +30,11 @@ present; unavailable ones are skipped silently at start-up (one log line).
 - `ANTICAPTCHA_CLAUDE_VISION_MODEL` — default `sonnet`.
 - `ANTICAPTCHA_CODEX_VISION_MODEL` — default empty (CLI default model).
 - `ANTICAPTCHA_VISION_TIMEOUT` — per-backend Python timeout, default 90 s
-  (qwen keeps its own `--max-wall-time 60s` inside).
+  (qwen also keeps its own `--max-wall-time 60s` inside).
+- Claude and codex answers count only with exit code 0; qwen may exit 1 next
+  to a valid answer, so for it the answer itself decides.
+- The page instruction gets every `@` replaced: qwen turns `@path` anywhere in
+  the prompt into a file attachment.
 
 Order of a call: backend 1 → its answer is validated → on any exception or an
 invalid answer the next backend is tried → if all fail, the last error is
@@ -43,7 +47,7 @@ An answer is accepted only as JSON matching the schema:
 - tiles: `{"indices": [int, ...]}` (or a bare JSON array), every index an
   integer (not bool, not a digit string) inside the grid (`3x3` → 0..8,
   `4x4` → 0..15, `2x3` → 0..5). `[]` is a valid "nothing matches".
-- text: `{"text": "<non-empty string>"}`.
+- text: `{"text": "<non-empty string, at most 80 chars>"}`.
 
 Prose, a number list fished out of prose, an index out of range, a wrong type
 — the answer is refused and the next backend gets the image. Model text never
@@ -65,11 +69,12 @@ reaches the log (only counts and backend names).
   No `--dangerously-skip-permissions`, no `--bare` (it ignores OAuth).
 - codex: `--sandbox read-only`, `--ephemeral`, `--ignore-user-config`,
   `--ignore-rules`, `-C <empty dir>`, `web_search="disabled"` and
-  `--disable` of every tool feature (`shell_tool`, `apps`, `plugins`,
+  `--disable` of every tool feature (`shell_tool`, `view_image`, `apps`, `plugins`,
   `browser_use`, `computer_use`, `image_generation`, `multi_agent`, `goals`,
   `hooks`, `sleep_tool`, `skill_search`, `tool_suggest`, `in_app_browser`).
   `read-only` alone is not enough: with the shell tool on, the model read a
-  local file on request. The answer is refused if any item other than
+  local file on request, and `view_image` opened a local image by path without
+  any item in the event stream (both checked live). The answer is refused if any item other than
   `agent_message`/`reasoning`/`error` shows up in the event stream.
 
 ## GPT-vision
