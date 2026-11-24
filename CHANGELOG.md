@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.3.7] — 2026-11-24
+
 ### Added — 2026-11-24
 - Vision LLM: цепочка бэкендов `ANTICAPTCHA_VISION_BACKENDS` (по умолчанию
   `qwen,claude,codex`). Новые бэкенды `claude` (`claude -p`, картинка блоком
