@@ -306,7 +306,7 @@ def test_T7b_schema_on_cli(vision, monkeypatch, capfd):
     assert set(calls[0][1]['properties']) == {'text'}
     assert set(calls[1][1]['properties']) == {'indices'}
     for argv, schema, kwargs in calls:
-        for flag, value in [('--approval-mode', 'plan'), ('--max-tool-calls', '0'),
+        for flag, value in [('--approval-mode', 'plan'), ('--max-tool-calls', '5'),
                             ('--core-tools', 'structured_output')]:
             assert argv[argv.index(flag) + 1] == value
         assert kwargs['start_new_session'] is True

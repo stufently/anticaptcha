@@ -16,7 +16,7 @@ except ImportError:
     HAS_PLAYWRIGHT = False
     print("⚠️ Playwright not installed. Browser automation unavailable, but Vision LLM works.")
 
-from workers.classifiers.vision_llm import VisionLLMClassifier
+from workers.classifiers.vision_llm import VisionLLMClassifier, VisionLLMNoAnswerError
 import json
 from workers.solvers.url_guard import validate_page_url
 from workers.solvers.widget_page import check_browser_input, install_widget_page
@@ -82,6 +82,9 @@ TOKEN_POLL_INTERVAL = 0.25
 
 MAX_ROUNDS = 5
 MAX_DYNAMIC_PASSES = 5
+# One more ask per pass when the model answers nothing. Kept at 2 because a
+# vision call costs ~20 s and `settings.task_timeout` bounds the whole task.
+VISION_ATTEMPTS = 2
 TILE_SWAP_TIMEOUT = 5        # seconds to wait for clicked dynamic tiles to refill
 CALL_TIMEOUT = 5             # bound on one page call made outside a poll
 MIN_CALL_TIMEOUT = 0.5       # least time a page call gets, even past a deadline
@@ -264,7 +267,24 @@ class RecaptchaV2Solver(BaseSolver):
             # not pass for the answer to this one.
             before = await self._read_challenge(root)
             banners = await self._visible_banners(root)
-            await root.locator(VERIFY_BUTTON).click(timeout=CLICK_TIMEOUT_MS)
+            try:
+                await root.locator(VERIFY_BUTTON).click(timeout=CLICK_TIMEOUT_MS)
+            except Exception as exc:
+                # A challenge Google finishes on its own hides the frame, and the
+                # token is already on the page: clicking then would lose a solved
+                # captcha to a Playwright timeout ("element is inside a hidden
+                # frame"). `test_V17_verify_after_dynamic_clicks` pins the token
+                # read to after the click, so the check lives here, not before it.
+                token = await self._read_token(page)
+                if not token:
+                    raise RuntimeError(
+                        f"reCAPTCHA v2: verify not clickable ({type(exc).__name__})"
+                    ) from exc
+                print(
+                    f"✅ reCAPTCHA v2: token after failed verify click "
+                    f"({len(token)} chars)"
+                )
+                return token
             outcome = await self._wait_round_outcome(
                 page, root, timeout=10, before=before, banners=banners
             )
@@ -392,19 +412,34 @@ class RecaptchaV2Solver(BaseSolver):
     async def _pick(self, root, ch) -> list[int]:
         """Tile indices to click: the vision LLM first, YOLO on the crops if it fails."""
         tiles = await root.locator(TILE_WRAPPER).count()
-        try:
-            shot = await root.locator(CHALLENGE_TARGET).screenshot()
-            # an index named twice would be clicked twice, which unselects it
-            picked = list(dict.fromkeys(await self.vision_classifier.classify_tiles(
-                shot, f"Select all {ch['target']}", ch["grid"]
-            )))
-        except Exception as exc:
-            # No API key, a dead endpoint or a missing target element all land
-            # here; the per-tile crops still allow the local classifier to try.
-            print(
-                f"⚠️ reCAPTCHA v2: vision LLM unavailable ({type(exc).__name__}), "
-                f"falling back to YOLO"
-            )
+        picked = None
+        for attempt in range(VISION_ATTEMPTS):
+            try:
+                shot = await root.locator(CHALLENGE_TARGET).screenshot()
+                # an index named twice would be clicked twice, which unselects it
+                picked = list(dict.fromkeys(await self.vision_classifier.classify_tiles(
+                    shot, f"Select all {ch['target']}", ch["grid"]
+                )))
+                break
+            except VisionLLMNoAnswerError as exc:
+                # A model that answered nothing is not a model that saw no tiles:
+                # `_clear_dynamic_grid` ends on the first empty pick, so one
+                # hiccup would click Verify with matches still on the screen.
+                print(f"⚠️ reCAPTCHA v2: {exc}, asking again "
+                      f"({attempt + 1}/{VISION_ATTEMPTS})")
+                if attempt + 1 < VISION_ATTEMPTS:
+                    await asyncio.sleep(random.uniform(1.0, 2.0))
+            except Exception as exc:
+                # No API key, a dead endpoint or a missing target element all land
+                # here; the per-tile crops still allow the local classifier to try.
+                print(
+                    f"⚠️ reCAPTCHA v2: vision LLM unavailable ({type(exc).__name__}), "
+                    f"falling back to YOLO"
+                )
+                picked = await self._pick_with_yolo(root, ch)
+                break
+        if picked is None:
+            # every attempt came back without an answer
             picked = await self._pick_with_yolo(root, ch)
         # A hallucinated index would raise deep inside Playwright's nth()
         return [idx for idx in picked if 0 <= idx < tiles]

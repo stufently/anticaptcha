@@ -88,6 +88,14 @@ class VisionLLMDisabledError(RuntimeError):
     """Recognition is unavailable because the classifier has no API key."""
 
 
+class VisionLLMNoAnswerError(RuntimeError):
+    """The CLI ran but answered nothing usable.
+
+    Not the same as an answer of "no tiles match": a caller that stops on an
+    empty list would end a challenge round on a model hiccup.
+    """
+
+
 async def _reap(process) -> None:
     """Kill the qwen CLI with its whole process group, then reap it, bounded."""
     pid = getattr(process, "pid", None)
@@ -201,7 +209,15 @@ class VisionLLMClassifier:
         for name in self.backend_names:
             call = getattr(self, f"_call_{name}_cli")
             try:
-                result = parse(await call(image_path, prompt, schema))
+                raw = await call(image_path, prompt, schema)
+                # Silence is a plumbing failure, not an answer. A backend that
+                # aborted with nothing on stdout (measured: `--max-tool-calls 0`
+                # -> exit 55, empty stdout) must not reach `parse`, where an empty
+                # string would read as "no tiles match" and the solver would click
+                # nothing instead of asking again.
+                if not isinstance(raw, str) or not raw.strip():
+                    raise VisionLLMNoAnswerError(f"vision backend {name} answered nothing")
+                result = parse(raw)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -284,12 +300,16 @@ Instructions:
             # Команда-песочница (порядок аргументов проверен на CLI 0.27.1 —
             # по отдельности эти флаги оставляют модели лишние инструменты):
             # @путь + --include-directories кладут картинку в первый запрос
-            # как вложение, --approval-mode plan и --max-tool-calls 0 запрещают
-            # любое действие, --core-tools structured_output оставляет ровно
-            # один инструмент (ответ по схеме), --exclude-tools снимает
-            # остальные, включая tool_call, через который достижимы agent,
-            # web_fetch и cron_*. Модели Token Plan без явной просьбы вызвать
-            # structured_output отвечают прозой, и CLI отдаёт ошибку.
+            # как вложение, --approval-mode plan запрещает модели любое действие
+            # сверх ответа, --core-tools structured_output оставляет ровно один
+            # инструмент (ответ по схеме), --exclude-tools снимает остальные,
+            # включая tool_call, через который достижимы agent, web_fetch и cron_*.
+            # --max-tool-calls = 5, не 0: сам ответ по схеме и есть вызов
+            # structured_output, и с нулевым бюджетом CLI рвёт ран с exit 55 и
+            # ПУСТЫМ stdout. Замер 26.11 на qwen3.8-flash: модель делает 1-3 вызова
+            # (tool_call + structured_output), с бюджетом 1 CLI рвёт ран на
+            # "observed 2", с 2 — на "observed 3"; 3 и 5 отвечают. 5 — с запасом
+            # на вариативность, но всё ещё потолок для зацикливания.
             absolute_image_path = str(image_path.resolve())
 
             cmd = [
@@ -300,10 +320,10 @@ Instructions:
                 "--json-schema", f"@{schema_file}",
                 "--output-format", "json",
                 "--approval-mode", "plan",
-                "--max-tool-calls", "0",
+                "--max-tool-calls", "5",
                 "--core-tools", "structured_output",
                 "--exclude-tools", *EXCLUDED_TOOLS,
-                "--max-wall-time", "60s"  # Max 60 seconds for vision analysis
+                "--max-wall-time", "150s"  # Замер 26.11: 60s не хватает на живую сетку
             ]
 
             print(f"🔍 Calling qwen with model={self.vision_model}, image: {image_path}")
@@ -326,7 +346,9 @@ Instructions:
             # bound: `kill()` alone leaves a zombie (timeout) or a live qwen
             # process holding the image (cancellation, which the outer
             # `except Exception` never sees).
-            timeout = getattr(self, "timeout", 90.0)  # default 90: 60s qwen + 30s buffer
+            # Замер 26.11: флаг выше (150s) без этого плеча не работает — Python
+            # убивал процесс раньше, чем CLI успевал ответить.
+            timeout = getattr(self, "timeout", 180.0)  # default: 150s qwen + 30s buffer
             try:
                 stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
             except asyncio.TimeoutError:
@@ -378,7 +400,14 @@ Instructions:
                 return json.dumps(parsed)
             print(f"⚠️ No structured_result found in output "
                   f"(last assistant text: {len(last_assistant_text or '')} chars)")
-            return "{}"
+            # Prose we could not read tiles out of is still an answer: it means
+            # "no matching tiles" -> "{}" (pinned by
+            # tests/test_fix121.py::test_unparsable_answer_not_logged). Nothing at
+            # all is not an answer: the empty string is how a budget abort (exit
+            # 55, empty stdout) reaches `_ask`, which turns it into a failure.
+            if (last_assistant_text or "").strip():
+                return "{}"
+            return ""
 
         except FileNotFoundError as e:
             print(f"❌ qwen command not found: {e}")

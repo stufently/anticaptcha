@@ -175,10 +175,10 @@ MUTATIONS = [
         id="VIS-1",
         group="vision",
         path="workers/classifiers/vision_llm.py",
-        old='                "--max-tool-calls", "0",\n',
+        old='                "--max-tool-calls", "5",\n',
         new="",
         node="tests/test_vision_llm_sandbox.py::test_qwen_command_is_tool_free",
-        expect="the model must be allowed zero tool calls",
+        expect="the tool-call budget must stay declared and bounded",
     ),
     dict(
         id="VIS-2",

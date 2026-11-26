@@ -96,13 +96,17 @@ def test_qwen_command_is_tool_free(monkeypatch):
     assert value_after(argv, "--approval-mode") == "plan", (
         "the model must run in plan mode, never in an auto-approving one"
     )
-    assert value_after(argv, "--max-tool-calls") == "0", (
-        "the model must be allowed zero tool calls"
+    assert value_after(argv, "--max-tool-calls") == "5", (
+        "the schema answer is itself a tool call: 0 aborts the run with exit 55 "
+        "and an empty stdout, and 1-2 still abort (measured observed 2 and 3)"
     )
     assert value_after(argv, "--core-tools") == "structured_output", (
         "only the schema answer tool may stay in the request"
     )
-    assert value_after(argv, "--max-wall-time") == "60s", "the CLI wall clock must stay bounded"
+    assert value_after(argv, "--max-wall-time") == "150s", (
+        "the CLI wall clock must stay bounded; 60s was measured too small for a "
+        "live photo grid (778 KB synthetic answered in 49.8s, live grids aborted)"
+    )
 
     start = argv.index("--exclude-tools") + 1 if "--exclude-tools" in argv else None
     assert start is not None, "--exclude-tools must be present"
