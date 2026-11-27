@@ -247,7 +247,9 @@ Instructions:
 - Task: {instruction}
 - Answer with the tile indices to click in the "indices" array
 - Example: [0, 3, 6] means click tiles 0, 3, and 6
-- If no tiles match, answer with an empty array
+- At least one tile almost always matches. If a tile might contain the object,
+  include it; an empty array is only for a grid where you checked every tile
+  and none of them contains the object.
 - Do NOT include explanations"""
 
         return prompt
