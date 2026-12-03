@@ -706,6 +706,26 @@ def test_H34_count_takes_first_number_within_limit():
     assert count("Click all 40 birds", 6) == 6
     assert count("Click all 40 arrows", 16) == 16
     assert count("Click 0 arrows", 16) == 1
+    # live 2026-12-03: the count came as a word and the task failed on k=1
+    assert count("Please click on the TWO points where the line breaks", 6) == 2
+    assert count("Click the three birds, not 5", 6) == 3
+    assert count("Click someone with a stone", 6) == 1  # no word inside a word
+
+
+def test_H39_unparsable_vision_answer_refreshes():
+    async def bad_answer():
+        raise ValueError("vision answer has too many points")
+
+    assert asyncio.run(HcaptchaSolver()._vision(bad_answer())) is None
+
+    class TooMany(StubVision):
+        async def locate_points(self, image_bytes, instruction, max_points=1):
+            raise ValueError("vision answer has too many points")
+
+    async def body(page):
+        return await _solver(TooMany())._answer_canvas(page, await _solver(TooMany())._read_challenge(page))
+
+    assert asyncio.run(_run(_dom(FEATHERS), body)) is False
 
 
 def test_H35_grid_ignores_bool_index():
@@ -729,12 +749,12 @@ def test_H35_grid_ignores_bool_index():
 
 def test_H36_vision_error_keeps_type_drops_text():
     async def failing():
-        raise ValueError("model said: the bird is at 123,456")
+        raise OSError("model said: the bird is at 123,456")
 
     with pytest.raises(RuntimeError) as caught:
         asyncio.run(HcaptchaSolver()._vision(failing()))
     message = str(caught.value)
-    assert message == "hCaptcha: vision classifier unavailable (ValueError)"
+    assert message == "hCaptcha: vision classifier unavailable (OSError)"
     assert "123" not in message and caught.value.__cause__ is None
 
 

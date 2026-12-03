@@ -74,7 +74,10 @@ OUTCOME_TIMEOUT = 10
 MAX_SHOT_SIDE = 1000
 
 ARROW_WORD = re.compile(r"\barrows?\b", re.IGNORECASE)
-NUMBER = re.compile(r"\d+")
+# hCaptcha writes the count as a digit or a word ("Click the TWO points ...")
+NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+                "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+NUMBER = re.compile(r"\b(\d+|" + "|".join(NUMBER_WORDS) + r")\b", re.IGNORECASE)
 POINTS_LIMIT = 6    # vision_backends.POINTS_MAX
 ARROWS_LIMIT = 16   # vision_backends.ARROWS_MAX
 
@@ -388,15 +391,26 @@ class HcaptchaSolver(BaseSolver):
 
     @staticmethod
     def _count(prompt: str, limit: int) -> int:
-        """How many objects the prompt asks for: its first number, else 1."""
+        """How many objects the prompt asks for: its first number (digits or
+        a word), else 1."""
         found = NUMBER.search(prompt)
-        return max(1, min(int(found.group()) if found else 1, limit))
+        if not found:
+            return 1
+        word = found.group(1).lower()
+        value = NUMBER_WORDS[word] if word in NUMBER_WORDS else int(word)
+        return max(1, min(value, limit))
 
     async def _vision(self, call):
+        """The classifier's answer; None when the answer did not parse (a
+        ValueError: wrong shape or count), so the caller refreshes the task
+        instead of failing it. Any other failure ends the solve."""
         try:
             return await call
         except asyncio.CancelledError:
             raise
+        except ValueError:
+            print("hCaptcha: vision answer unusable, refreshing")
+            return None
         except Exception as exc:
             # type only: the message may quote the attacker-shaped answer
             raise RuntimeError(
@@ -413,7 +427,10 @@ class HcaptchaSolver(BaseSolver):
         prompt = ch["prompt"]
         if ARROW_WORD.search(prompt):
             k = self._count(prompt, ARROWS_LIMIT)
-            star, arrows = await self._vision(classifier.locate_shape_and_arrows(shot))
+            found = await self._vision(classifier.locate_shape_and_arrows(shot))
+            if found is None:
+                return False
+            star, arrows = found
             scale = (shot_w / 1000, shot_h / 1000)
             picked = pick_arrows(
                 shot,
@@ -428,6 +445,8 @@ class HcaptchaSolver(BaseSolver):
         else:
             k = self._count(prompt, POINTS_LIMIT)
             points = await self._vision(classifier.locate_points(shot, prompt, max_points=k))
+            if points is None:
+                return False
             picked = [(x * shot_w / 1000, y * shot_h / 1000) for x, y in points]
             print(f"hCaptcha: {len(picked)} point(s) located")
         if not picked:
@@ -446,6 +465,8 @@ class HcaptchaSolver(BaseSolver):
         if shot is None:
             return False
         indices = await self._vision(self._classifier().classify_tiles(shot, ch["prompt"], "3x3"))
+        if indices is None:
+            return False
         picked = list(dict.fromkeys(i for i in indices if type(i) is int and 0 <= i < GRID_TASKS))
         print(f"hCaptcha: {len(picked)} tile(s) selected")
         for idx in picked:
