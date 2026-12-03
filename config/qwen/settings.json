@@ -53,6 +53,35 @@
             "image": true
           }
         }
+      },
+      {
+        "id": "qwen4-max",
+        "name": "qwen4-max (Token Plan, vision)",
+        "baseUrl": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+        "envKey": "BAILIAN_TOKEN_PLAN_API_KEY",
+        "capabilities": {
+          "reasoning": {
+            "thinking": true,
+            "efforts": [
+              "low",
+              "medium",
+              "xhigh"
+            ],
+            "defaultEffort": "low",
+            "canDisable": false,
+            "disableField": "reasoning_effort"
+          }
+        },
+        "generationConfig": {
+          "extra_body": {
+            "enable_thinking": true
+          },
+          "thinkingMandatory": true,
+          "contextWindowSize": 1000000,
+          "modalities": {
+            "image": true
+          }
+        }
       }
     ]
   },

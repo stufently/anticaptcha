@@ -70,6 +70,9 @@ class Settings(BaseSettings):
     # without its CLI or credential is skipped, an empty list disables vision
     vision_backends: str = "qwen,claude,codex"
     vision_model: str = "qwen3.7-plus"  # qwen on the Alibaba Token Plan
+    # hCaptcha needs a model that places points on objects (qwen3.7-plus
+    # misses them); reCAPTCHA and SmartCaptcha stay on vision_model
+    hcaptcha_vision_model: str = "qwen4-max"
     bailian_api_key: Optional[str] = None  # or BAILIAN_TOKEN_PLAN_API_KEY
     claude_vision_model: str = "sonnet"
     codex_vision_model: str = ""  # empty: the codex CLI default
