@@ -215,13 +215,14 @@ inclusive: `max_active_tasks_per_key=0` still means "no limit".
 - Browser fingerprint detection possible
 
 ### hCaptcha
-`workers/solvers/hcaptcha.py`, `workers/solvers/hcaptcha_arrows.py`:
+`workers/solvers/hcaptcha.py`, `workers/solvers/hcaptcha_arrows.py`,
+`workers/solvers/hcaptcha_drag.py`:
 - `CHECKBOX_TOKEN_TIMEOUT = 6` s for a token after the checkbox click, then up
   to `FRAME_TIMEOUT_MS = 20000` for the challenge task (a token arriving
   meanwhile is returned).
 - `MAX_ROUNDS = 3` rounds, `MAX_PAGES = 5` pages per round; `OUTCOME_TIMEOUT = 10` s
   for the page to change after Next and for the outcome of Verify.
-- `MAX_REFRESHES = 3` refreshes per task for an unsupported challenge or an
+- `MAX_REFRESHES = 8` refreshes per task for an unsupported challenge or an
   empty answer, then `RuntimeError("hCaptcha: unsupported challenge type")`.
 - `MAX_SHOT_SIDE = 1000` CSS px: a canvas or grid the page made bigger (or
   empty) is treated as unsupported and never screenshotted.
@@ -231,8 +232,12 @@ inclusive: `max_active_tasks_per_key=0` still means "no limit".
   `--max-tool-calls 10`; points on a 0..1000 scale, at most 6 per answer, a
   star and at most 16 arrows for the arrow task. Which arrows point at the star
   is decided by geometry, not by the model.
-- Not handled: the example image of a grid task, drag / area-select tasks,
-  grids with other than 9 tiles.
+- Drag tasks: "shapes to their matching outlines" is matched by geometry
+  (filled outline over piece silhouette, IoU >= 0.8 and 0.1 ahead of the
+  runner-up, areas within 1.5x, at most 10 outlines), without the model; other
+  drag tasks ask the model for at most 4 (from, to) pairs. A drag is a mouse
+  press, 18-30 eased moves and a release.
+- Not handled: area-select tasks, grids with other than 9 tiles.
 
 ### Image-to-text
 - OCR accuracy: 70-95% (depends on distortion)

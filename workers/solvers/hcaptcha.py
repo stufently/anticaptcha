@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import io
+import random
 import re
 import time
 from typing import Any, Dict, Optional
@@ -11,6 +12,7 @@ from PIL import Image
 
 from workers.classifiers.vision_llm import VisionLLMClassifier, VisionLLMDisabledError
 from workers.solvers.hcaptcha_arrows import pick_arrows
+from workers.solvers import hcaptcha_drag
 from workers.solvers.url_guard import validate_page_url
 from workers.solvers.widget_page import check_browser_input, install_widget_page
 
@@ -93,8 +95,8 @@ CHALLENGE_POLL_INTERVAL = 0.25
 
 MAX_ROUNDS = 3
 MAX_PAGES = 5
-# Drag puzzles come up on about every third canvas page and are refreshed away,
-# so the budget is wider than the "something unknown" case alone would need.
+# Pages the solver gives up on (an outline picture it cannot read with
+# confidence, an unparsed answer) are refreshed away within this budget.
 MAX_REFRESHES = 8
 OUTCOME_TIMEOUT = 10
 # A new page first draws a loading spinner on the canvas (seen live): a page is
@@ -121,9 +123,12 @@ POINTS_LIMIT = 6    # vision_backends.POINTS_MAX
 ARROWS_LIMIT = 16   # vision_backends.ARROWS_MAX
 # Drag puzzles ("Drag the TWO shapes to their matching outlines", "Put the
 # correct piece in the missing spot", "Place the correct animal icon ..."):
-# clicking points cannot answer them, so they are refreshed without asking
-# the model.
+# the canvas takes a mouse drag. Outlines are matched by hcaptcha_drag without
+# the model; the other kinds ask the model where from and where to.
 DRAG_PROMPT = re.compile(r"^\W*(drag|place|put|move|slide)\b", re.IGNORECASE)
+DRAGS_LIMIT = 4     # vision_backends.DRAGS_MAX
+DRAG_PAUSE = (0.3, 0.7)     # s between two drags
+DRAG_TIMEOUT = 15           # bound on one drag (a few dozen mouse moves)
 PROMPT_LOG_CHARS = 120
 
 STALE = "stale"     # _answer: the page changed under the answer, read it again
@@ -510,7 +515,7 @@ class HcaptchaSolver(BaseSolver):
                 f"kind={ch['kind']} prompt={_log_prompt(ch['prompt'])!r}"
             )
             answered = False
-            if ch["kind"] not in ("unsupported", "drag"):
+            if ch["kind"] != "unsupported":
                 answered = await self._answer(root, ch)
             if answered is STALE and stale < MAX_STALE:
                 stale += 1
@@ -519,8 +524,6 @@ class HcaptchaSolver(BaseSolver):
             if answered is True:
                 return None
             stale = 0
-            if ch["kind"] == "drag":
-                print("hCaptcha: drag puzzle, refreshing")
             if await self._refresh(page, root) is not None:
                 return self._token
 
@@ -535,6 +538,8 @@ class HcaptchaSolver(BaseSolver):
         try:
             if ch["kind"] == "grid":
                 return await self._answer_grid(root, ch)
+            if ch["kind"] == "drag":
+                return await self._answer_drag(root, ch)
             return await self._answer_canvas(root, ch)
         except RuntimeError:
             raise  # the classifier is unavailable: that ends the solve
@@ -660,6 +665,55 @@ class HcaptchaSolver(BaseSolver):
         for x, y in clicks:
             await self._click_at(canvas, x, y)
         return True
+
+    async def _answer_drag(self, root, ch):
+        """Drag each piece to its place: True once dragged, False when the
+        picture gives no confident answer (refresh), STALE when the page
+        changed while it was being read."""
+        canvas = root.locator(CANVAS).first
+        shot = await self._settled_shot(canvas, check_loading=True)
+        if shot is None:
+            print("hCaptcha: the canvas did not finish loading")
+            return False
+        size = Image.open(io.BytesIO(shot)).size
+        prompt = ch["prompt"]
+        k = self._count(prompt, DRAGS_LIMIT)
+        if hcaptcha_drag.outlines_task(prompt):
+            pairs = await asyncio.to_thread(hcaptcha_drag.match_shapes, shot, k)
+            print(f"hCaptcha: {len(pairs)} of {k} piece(s) matched to outlines")
+        else:
+            found = await self._vision(self._classifier().locate_drags(shot, prompt, max_drags=k))
+            if found is None:
+                return False
+            scale = (size[0] / 1000, size[1] / 1000)
+            pairs = [((a[0] * scale[0], a[1] * scale[1]), (b[0] * scale[0], b[1] * scale[1]))
+                     for a, b in found]
+            print(f"hCaptcha: {len(pairs)} drag(s) located")
+        if len(pairs) != k:
+            return False
+        if not await self._still_shows(canvas, shot):
+            return STALE
+        rng = random.Random()
+        for n, (start, end) in enumerate(pairs):
+            if n:
+                await asyncio.sleep(rng.uniform(*DRAG_PAUSE))
+            await self._drag_on(canvas, start, end, size, rng)
+        return True
+
+    async def _drag_on(self, canvas, start, end, shot_size, rng) -> None:
+        """A human-like mouse drag between two screenshot pixels of the canvas,
+        placed from a fresh bounding box."""
+        box = await self._bounded(canvas.bounding_box())
+        if not box:
+            raise LookupError("hCaptcha: the canvas is gone")
+        a = hcaptcha_drag.to_page(start, box, shot_size)
+        b = hcaptcha_drag.to_page(end, box, shot_size)
+        # coordinates only (CSS px of the canvas), never the model's text
+        print(f"hCaptcha: dragging ({a[0] - box['x']:.0f},{a[1] - box['y']:.0f}) -> "
+              f"({b[0] - box['x']:.0f},{b[1] - box['y']:.0f}) on a "
+              f"{box['width']:.0f}x{box['height']:.0f} canvas")
+        path = hcaptcha_drag.drag_path(a, b, rng)
+        await asyncio.wait_for(hcaptcha_drag.drag(self._page.mouse, path, rng), DRAG_TIMEOUT)
 
     async def _example_shot(self, root) -> Optional[bytes]:
         """Screenshot of the task's example picture; None when there is none

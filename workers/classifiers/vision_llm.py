@@ -19,6 +19,8 @@ from typing import List, Dict, Any
 import subprocess
 
 from workers.classifiers.vision_backends import (
+    DRAGS_MAX,
+    DRAGS_SCHEMA,
     GRID_TILES,
     POINTS_MAX,
     POINTS_SCHEMA,
@@ -34,6 +36,7 @@ from workers.classifiers.vision_backends import (
     parse_backend_list,
     parse_claude_output,
     parse_codex_output,
+    parse_drags,
     parse_indices,
     parse_points,
     parse_shape_arrows,
@@ -110,6 +113,17 @@ SHAPE_ARROWS_PROMPT = (
     "left edge, y from the top edge. Do NOT include explanations."
 )
 
+DRAGS_PROMPT = (
+    "The image is a screenshot of a CAPTCHA challenge; its header shows the task. "
+    "Task: {instruction}\n"
+    "The task is answered by dragging pieces with the mouse. For each piece that has "
+    "to be moved give \"from\": the centre of that piece, and \"to\": the centre of "
+    "the place it must be dropped on. Exactly as many drags as the task asks for, "
+    "never more than {max_drags}. Coordinates are on a 0..1000 scale of the whole "
+    "image: x from the left edge, y from the top edge. Put the drags into the "
+    "\"drags\" array. Do NOT include explanations."
+)
+
 TEXT_PROMPT = "Transcribe the Russian (Cyrillic) words in the CAPTCHA image exactly, letter by letter, in reading order along the curved baseline. Do not translate, do not autocorrect, keep original case, separate words with single spaces. Put only the transcription into the text field."
 
 
@@ -164,6 +178,9 @@ def _answer_summary(result) -> str:
     points = result.get("points", result.get("arrows")) if isinstance(result, dict) else None
     if isinstance(points, list):
         return f"{len(points)} point(s)"
+    drags = result.get("drags") if isinstance(result, dict) else None
+    if isinstance(drags, list):
+        return f"{len(drags)} drag(s)"
     return "no tile list"
 
 
@@ -274,6 +291,25 @@ class VisionLLMClassifier:
                                             SHAPE_ARROWS_SCHEMA, parse_shape_arrows)
             print(f"Vision LLM: located a shape and {len(arrows)} arrow(s)")
             return shape, arrows
+        finally:
+            image_path.unlink(missing_ok=True)
+
+    async def locate_drags(self, image_bytes: bytes, instruction: str,
+                           max_drags: int = 1) -> List[tuple]:
+        """[(from, to)] for the drags the task asks for, points on a 0..1000 scale."""
+        if not self.enabled:
+            raise VisionLLMDisabledError("Vision LLM is disabled (no API key)")
+        max_drags = max(1, min(int(max_drags), DRAGS_MAX))
+        image_path = self.temp_dir / f"captcha_{uuid.uuid4().hex[:8]}.png"
+        try:
+            image_path.write_bytes(image_bytes)
+            prompt = DRAGS_PROMPT.format(
+                instruction=neutralize_instruction(instruction), max_drags=max_drags
+            )
+            drags = await self._ask(image_path, prompt, DRAGS_SCHEMA,
+                                    lambda response: parse_drags(response, max_drags))
+            print(f"Vision LLM: located {len(drags)} drag(s)")
+            return drags
         finally:
             image_path.unlink(missing_ok=True)
 

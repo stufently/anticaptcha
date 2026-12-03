@@ -68,6 +68,24 @@ SHAPE_ARROWS_SCHEMA = {
     "required": ["shape", "arrows"],
 }
 
+DRAGS_MAX = 4
+
+# One drag: the centre of the piece to move ("from") and of the place it goes ("to")
+DRAG_ITEM = {
+    "type": "object",
+    "properties": {"from": POINT_ITEM, "to": POINT_ITEM},
+    "required": ["from", "to"],
+    "additionalProperties": False,
+}
+
+DRAGS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "drags": {"type": "array", "items": DRAG_ITEM, "maxItems": DRAGS_MAX},
+    },
+    "required": ["drags"],
+}
+
 # `--sandbox read-only` alone still lets the shell tool read local files (checked
 # on codex-cli 0.172.0: the model printed a file it was asked for), so every
 # feature that hands the model a tool is switched off by name. `view_image`
@@ -188,6 +206,21 @@ def parse_shape_arrows(response) -> tuple:
     if len(arrows) > ARROWS_MAX:
         raise ValueError("vision answer has too many arrows")
     return shape, [_point(item) for item in arrows]
+
+
+def parse_drags(response, max_drags: int) -> list:
+    """[(from, to)] (0..1000 scale) from a JSON answer: 1..max_drags of them, else ValueError."""
+    drags = _answer_object(response).get("drags")
+    if not isinstance(drags, list) or not drags:
+        raise ValueError("vision answer has no drags")
+    if len(drags) > max_drags:
+        raise ValueError("vision answer has too many drags")
+    pairs = []
+    for item in drags:
+        if not isinstance(item, dict):
+            raise ValueError("vision answer has an invalid drag")
+        pairs.append((_point(item.get("from")), _point(item.get("to"))))
+    return pairs
 
 
 def parse_text(response) -> str:

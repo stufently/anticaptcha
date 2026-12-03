@@ -6,7 +6,7 @@
 - grid pages that all looked alike, so Next "did not change" the page
   (the tile picture is the background of `.task-image .image`);
 - "page did not change" / "no outcome" failing the task instead of refreshing;
-- drag puzzles sent to the point-locating model.
+- drag puzzles sent to the point-locating model (answered since 1.4.5).
 """
 import asyncio
 import io
@@ -345,22 +345,8 @@ function onRefresh(n) { paint(40 + n); setSubmit('Skip Challenge'); }
     assert submits == ["Verify Answers", "Verify Answers"]
 
 
-def test_H50_drag_puzzle_is_refreshed_without_the_model():
-    script = """
-function onRefresh(n) { document.querySelector('.prompt-text').textContent = '%FEATHERS%'; paint(n); }
-function onSubmit(n) { setToken('%TOKEN%'); }
-""".replace("%FEATHERS%", FEATHERS)
-    for prompt in ("Drag the TWO shapes to their matching outlines",
-                   "Put the correct piece in the missing spot",
-                   "Place the correct animal icon that fits the grid pattern"):
-        stub = StubVision(points=[[(500, 500)]])
-        token, rounds, (clicks, submits, refreshes) = asyncio.run(
-            _run(_dom(prompt, script=script), lambda page: _solve_counting(page, stub))
-        )
-        assert token == TOKEN, prompt
-        assert refreshes == 1, prompt
-        assert stub.calls == [("locate_points", FEATHERS, 1)], prompt
-        assert len(clicks) == 1
+# H50 (drag puzzles refreshed without the model) gave way in 1.4.5 to
+# answering them: test_m5_hcaptcha_drag.py
 
 
 def test_H51_drag_word_inside_a_task_is_not_drag():
