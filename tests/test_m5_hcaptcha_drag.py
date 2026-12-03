@@ -229,6 +229,39 @@ def test_D14_cut_short_drag_still_releases():
     assert [e for e in mouse.events if e[0] == "up"] == [("up",)]
 
 
+def test_D27_release_comes_after_the_last_pause():
+    path = D.drag_path((10.0, 20.0), (200.0, 120.0), random.Random(4))
+    mouse = _Mouse()
+
+    async def sleep(seconds):
+        mouse.events.append(("sleep", seconds))
+
+    asyncio.run(D.drag(mouse, path, random.Random(4), sleep=sleep))
+    assert mouse.events[-1] == ("up",)
+    # the last move, its step pause, the pause held before the release
+    assert mouse.events[-4] == ("move", 200.0, 120.0)
+    assert mouse.events[-3][0] == "sleep" and mouse.events[-2][0] == "sleep"
+    assert D.PRESS_PAUSE[0] <= mouse.events[-2][1] <= D.PRESS_PAUSE[1]
+
+
+def test_D28_failed_release_is_tried_again():
+    path = D.drag_path((10.0, 20.0), (200.0, 120.0), random.Random(5))
+    mouse, ups = _Mouse(), []
+
+    async def up():
+        ups.append(1)
+        if len(ups) == 1:
+            raise RuntimeError("release lost")
+
+    async def sleep(seconds):
+        pass
+
+    mouse.up = up
+    with pytest.raises(RuntimeError):
+        asyncio.run(D.drag(mouse, path, random.Random(5), sleep=sleep))
+    assert len(ups) == 2
+
+
 def test_D15_to_page_scales_and_clamps():
     box = {"x": 75, "y": 21, "width": 500, "height": 470}
     assert D.to_page((100, 50), box, (500, 470)) == (175, 71)
