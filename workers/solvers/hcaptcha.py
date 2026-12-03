@@ -69,6 +69,17 @@ TASK_IMAGES_JS = """els => els.map(e => {
 })"""
 
 CHECKBOX_ELEMENT = "#checkbox"
+CHECKBOX_STATUS = "#status"
+# The challenge iframe or one of its ancestors is hidden: the window is closed
+CHALLENGE_HIDDEN_JS = """() => {
+    let e = document.querySelector('iframe[src*="frame=challenge"]');
+    for (; e; e = e.parentElement) {
+        if (getComputedStyle(e).visibility === 'hidden') return true;
+    }
+    return false;
+}"""
+# reopens of a closed window per solve; each gives a new ~2 minute window
+MAX_REOPENS = 2
 FRAME_TIMEOUT_MS = 20000
 CLICK_TIMEOUT_MS = 10000
 POLL_INTERVAL = 0.5
@@ -160,6 +171,7 @@ class HcaptchaSolver(BaseSolver):
         self._token = None  # the token a wait saw, kept so it is not re-read
         self._page = None   # the page of the challenge being solved (mouse clicks)
         self._vision_failures = 0
+        self._reopens = 0
 
     async def setup(self):
         """Initialize solver: the vision classifier the challenge needs."""
@@ -380,12 +392,57 @@ class HcaptchaSolver(BaseSolver):
         self._refreshes = 0
         self._page = page  # canvas clicks go through page.mouse
         self._vision_failures = 0
-        for round_no in range(MAX_ROUNDS):
-            token = await self._play_round(page, root, round_no)
+        self._reopens = 0
+        round_no = 0
+        while round_no < MAX_ROUNDS:
+            try:
+                token = await self._play_round(page, root, round_no)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # the window closed under the round (any call into it fails
+                # then, typically the refresh click on the hidden frame)
+                if not await self._window_closed(page):
+                    raise
+                token = await self._reopen(page, root)
+                if token:
+                    return token
+                continue  # the round lost with the window does not count
             if token:
                 return token
             print(f"🔁 hCaptcha: round {round_no + 1} not accepted, trying again")
+            round_no += 1
         raise RuntimeError("hCaptcha: challenge not solved in 3 rounds")
+
+    async def _window_closed(self, page) -> bool:
+        """hCaptcha closed the challenge window. It does so about two minutes
+        after the checkbox click whatever the state of the task (live: the
+        challenge frame hidden, the checkbox frame's status "hCaptcha window
+        closed due to timeout.")."""
+        try:
+            if await self._bounded(page.evaluate(CHALLENGE_HIDDEN_JS)):
+                return True
+            status = page.frame_locator(CHECKBOX_FRAME).locator(CHECKBOX_STATUS).first
+            if not await self._bounded(status.count()):
+                return False
+            return "closed" in (await self._bounded(status.text_content()) or "").lower()
+        except Exception:
+            return False
+
+    async def _reopen(self, page, root) -> Optional[str]:
+        """Click the checkbox again: a new challenge window (live: it opens
+        with a new task). The token if one comes instead, else None with the
+        challenge on screen; RuntimeError after MAX_REOPENS."""
+        if self._reopens >= MAX_REOPENS:
+            raise RuntimeError("hCaptcha: challenge window closed")
+        self._reopens += 1
+        print(f"hCaptcha: the challenge window closed, clicking the checkbox again "
+              f"({self._reopens}/{MAX_REOPENS})")
+        await self._click(page.frame_locator(CHECKBOX_FRAME).locator(CHECKBOX_ELEMENT).first)
+        token = await self._poll_token(page, CHECKBOX_TOKEN_TIMEOUT)
+        if token:
+            return token
+        return await self._wait_challenge(page, root)
 
     async def _play_round(self, page, root, round_no: int) -> Optional[str]:
         """Up to MAX_PAGES pages; the token, or None when the round is lost."""

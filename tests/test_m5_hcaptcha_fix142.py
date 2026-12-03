@@ -519,3 +519,140 @@ def test_H58_grid_prompt_mentions_example_only_when_shown():
     assert with_example.replace(
         "\n- Above the grid" + with_example.split("\n- Above the grid")[1].split("\n- Task")[0], ""
     ) == plain
+
+
+# The checkbox frame: clicking #checkbox asks the page to open a new window;
+# the page tells it when the window closed, and it shows that in #status.
+CHECKBOX_FRAME_HTML = (
+    "<div id='checkbox' style='width:30px;height:30px;background:#ccc' "
+    "onclick=\"parent.postMessage('reopen', '*')\"></div><div id='status'></div>"
+    "<script>addEventListener('message', function (e) {"
+    "document.getElementById('status').textContent = e.data; });</script>"
+)
+CHECKBOX_IFRAME = (
+    '<iframe id="cb" style="width:80px;height:60px" src="data:text/html,'
+    + CHECKBOX_FRAME_HTML.replace('"', "&quot;").replace("#", "%23")
+    + '#frame=checkbox"></iframe>'
+)
+CLOSING_SCRIPT = """
+window.__opened = 0;
+function closeWindow() {
+  document.querySelector('.prompt-text').textContent = '';
+  document.getElementById('field').innerHTML = '';
+  document.querySelector('.refresh').style.display = 'none';
+  setSubmit('');
+  document.getElementById('cb').contentWindow.postMessage('hCaptcha window closed due to timeout.', '*');
+}
+addEventListener('message', function (e) {
+  if (e.data !== 'reopen') return;
+  window.__opened += 1;
+  document.getElementById('cb').contentWindow.postMessage('', '*');
+  setTimeout(function () {
+    document.querySelector('.refresh').style.display = '';
+    document.querySelector('.prompt-text').textContent = '%FEATHERS%';
+    document.getElementById('field').innerHTML = '%CANVAS%';
+    newChallenge(60 + window.__opened);
+    setSubmit('Verify Answers');
+  }, 300);
+});
+"""
+
+
+def _closing_dom(on_submit):
+    script = (CLOSING_SCRIPT.replace("%FEATHERS%", FEATHERS).replace("%CANVAS%", CANVAS)
+              + on_submit)
+    return _dom(FEATHERS, script=script).replace("<body>", "<body>" + CHECKBOX_IFRAME, 1)
+
+
+def _fast_waits(monkeypatch):
+    monkeypatch.setattr(hcaptcha_mod, "OUTCOME_TIMEOUT", 1.0)
+    monkeypatch.setattr(hcaptcha_mod, "CLICK_TIMEOUT_MS", 1000)
+    monkeypatch.setattr(hcaptcha_mod, "CHECKBOX_TOKEN_TIMEOUT", 0.5)
+
+
+def test_H60_closed_window_is_reopened_by_the_checkbox(monkeypatch):
+    """Live task 63: the window closed ~2 min after the checkbox click while the
+    model was slow, and the refresh click on the hidden frame failed the task.
+    Live probe: clicking the checkbox again opens a new window with a new task."""
+    _fast_waits(monkeypatch)
+    html = _closing_dom("""
+function onSubmit(n) {
+  if (n === 1) { setTimeout(closeWindow, 100); return; }
+  setToken('%TOKEN%');
+}
+""")
+    stub = StubVision(points=[[(500, 500)]])
+
+    async def body(page):
+        solver = _solver(stub)
+        rounds = []
+        real = solver._play_round
+
+        async def play(page_, root, round_no):
+            rounds.append(round_no)
+            return await real(page_, root, round_no)
+
+        solver._play_round = play
+        token = await solver._solve_challenge(page, page)
+        return token, rounds, await page.evaluate("[window.__opened, window.__submits]")
+
+    token, rounds, (opened, submits) = asyncio.run(_run(html, body))
+    assert token == TOKEN
+    assert opened == 1
+    assert rounds == [0, 0]  # the round lost with the window is played again
+    assert submits == ["Verify Answers", "Verify Answers"]
+    assert len(stub.calls) == 2 and stub.shots[0] != stub.shots[1]
+
+
+def test_H61_reopens_are_bounded(monkeypatch):
+    _fast_waits(monkeypatch)
+    html = _closing_dom("function onSubmit(n) { setTimeout(closeWindow, 100); }")
+    stub = StubVision(points=[[(500, 500)]])
+
+    async def body(page):
+        try:
+            await _solver(stub)._solve_challenge(page, page)
+        except RuntimeError as exc:
+            return str(exc), await page.evaluate("window.__opened")
+        return "no error", None
+
+    message, opened = asyncio.run(_run(html, body))
+    assert message == "hCaptcha: challenge window closed"
+    assert opened == hcaptcha_mod.MAX_REOPENS == 2
+
+
+def test_H62_failure_with_open_window_is_not_a_reopen(monkeypatch):
+    _fast_waits(monkeypatch)
+    html = _closing_dom("function onSubmit(n) { setToken('%TOKEN%'); }")
+
+    class Broken(StubVision):
+        async def locate_points(self, image_bytes, instruction, max_points=1):
+            raise OSError("backend down")
+
+    async def body(page):
+        solver = _solver(Broken())
+        solver._vision_failures = hcaptcha_mod.MAX_VISION_FAILURES
+        closed = await solver._window_closed(page)
+        try:
+            await solver._solve_challenge(page, page)
+        except RuntimeError as exc:
+            return closed, str(exc), await page.evaluate("window.__opened")
+        return closed, "no error", None
+
+    closed, message, opened = asyncio.run(_run(html, body))
+    assert closed is False
+    assert message == "hCaptcha: vision classifier unavailable (OSError)"
+    assert opened == 0
+
+
+def test_H63_hidden_challenge_frame_counts_as_closed():
+    html = ('<div id="wrap"><iframe src="about:blank#frame=challenge"></iframe></div>'
+            '<script>window.__ready = true;</script>')
+
+    async def body(page):
+        solver = HcaptchaSolver()
+        shown = await solver._window_closed(page)
+        await page.evaluate("document.getElementById('wrap').style.visibility = 'hidden'")
+        return shown, await solver._window_closed(page)
+
+    assert asyncio.run(_run(html, body)) == (False, True)
