@@ -215,8 +215,24 @@ inclusive: `max_active_tasks_per_key=0` still means "no limit".
 - Browser fingerprint detection possible
 
 ### hCaptcha
-- Similar to reCAPTCHA
-- Requires trained Yolo model for images
+`workers/solvers/hcaptcha.py`, `workers/solvers/hcaptcha_arrows.py`:
+- `CHECKBOX_TOKEN_TIMEOUT = 6` s for a token after the checkbox click, then up
+  to `FRAME_TIMEOUT_MS = 20000` for the challenge task (a token arriving
+  meanwhile is returned).
+- `MAX_ROUNDS = 3` rounds, `MAX_PAGES = 5` pages per round; `OUTCOME_TIMEOUT = 10` s
+  for the page to change after Next and for the outcome of Verify.
+- `MAX_REFRESHES = 3` refreshes per task for an unsupported challenge or an
+  empty answer, then `RuntimeError("hCaptcha: unsupported challenge type")`.
+- `MAX_SHOT_SIDE = 1000` CSS px: a canvas or grid the page made bigger (or
+  empty) is treated as unsupported and never screenshotted.
+- Page calls are bounded: `CALL_TIMEOUT = 5` s, clicks and screenshots
+  `CLICK_TIMEOUT_MS = 10000`.
+- Vision: `ANTICAPTCHA_HCAPTCHA_VISION_MODEL` (default `qwen4-max`), qwen
+  `--max-tool-calls 10`; points on a 0..1000 scale, at most 6 per answer, a
+  star and at most 16 arrows for the arrow task. Which arrows point at the star
+  is decided by geometry, not by the model.
+- Not handled: the example image of a grid task, drag / area-select tasks,
+  grids with other than 9 tiles.
 
 ### Image-to-text
 - OCR accuracy: 70-95% (depends on distortion)

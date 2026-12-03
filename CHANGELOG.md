@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Added — 2026-12-03
+- hCaptcha: решение интерактивного челленджа. После клика по чекбоксу солвер
+  ждёт токен 6 с, затем читает челлендж: canvas-задание про стрелки (vision LLM
+  находит звезду и все стрелки, какие из них смотрят на звезду, решает
+  детерминированная геометрия — `workers/solvers/hcaptcha_arrows.py`), прочее
+  canvas-задание (модель ставит точки на объекты), сетка 3x3 (индексы плиток).
+  До 3 раундов по 2+ страницы (Next/Verify), неподдерживаемый тип — до 3
+  обновлений, затем `hCaptcha: unsupported challenge type`. Холст или сетка
+  больше 1000 CSS-px не скриншотятся. Образец у сетки не учитывается.
+- Настройка `ANTICAPTCHA_HCAPTCHA_VISION_MODEL` (по умолчанию `qwen4-max`,
+  объявлена в `config/qwen/settings.json`); общая `vision_model` прежняя.
+  `HcaptchaSolver.setup()` создаёт свой `VisionLLMClassifier` (qwen
+  `--max-tool-calls 10`), воркер больше не остаётся без классификатора.
+- Vision LLM: `locate_points`, `locate_shape_and_arrows`, строгие парсеры
+  `parse_points`/`parse_shape_arrows` и схемы `POINTS_SCHEMA`/`SHAPE_ARROWS_SCHEMA`.
+- Один вызов модели занимает ~10–35 с: для hCaptcha рекомендуется
+  `ANTICAPTCHA_TASK_TIMEOUT` ≥ 600 (значение по умолчанию не менялось).
+
 ### Fixed — 2026-11-29
 - Убрали `cloudflare_managed` из типов задач API: воркер не обрабатывает этот тип.
 - Обновили `pytest` до 9.0.3 и `python-multipart` до 0.0.31 в обоих файлах зависимостей.
