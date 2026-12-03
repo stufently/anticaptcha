@@ -34,6 +34,40 @@ TEXT_SCHEMA = {
     "required": ["text"],
 }
 
+# A point on the screenshot, 0..1000 of its width (x) and height (y). Every
+# nested object carries its own `required` and `additionalProperties`:
+# `codex_schema()` adds the latter at the top level only, and codex's strict
+# `--output-schema` wants it on every object.
+POINT_ITEM = {
+    "type": "object",
+    "properties": {
+        "x": {"type": "integer", "minimum": 0, "maximum": 1000},
+        "y": {"type": "integer", "minimum": 0, "maximum": 1000},
+    },
+    "required": ["x", "y"],
+    "additionalProperties": False,
+}
+
+POINTS_MAX = 6
+ARROWS_MAX = 16
+
+POINTS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "points": {"type": "array", "items": POINT_ITEM, "maxItems": POINTS_MAX},
+    },
+    "required": ["points"],
+}
+
+SHAPE_ARROWS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "shape": POINT_ITEM,
+        "arrows": {"type": "array", "items": POINT_ITEM, "maxItems": ARROWS_MAX},
+    },
+    "required": ["shape", "arrows"],
+}
+
 # `--sandbox read-only` alone still lets the shell tool read local files (checked
 # on codex-cli 0.172.0: the model printed a file it was asked for), so every
 # feature that hands the model a tool is switched off by name. `view_image`
@@ -114,6 +148,46 @@ def parse_indices(response, tiles: int) -> list:
     if not all(type(item) is int and 0 <= item < tiles for item in data):
         raise ValueError("vision answer has invalid tile indices")
     return sorted(set(data))
+
+
+def _point(item) -> tuple:
+    """(x, y) of one answer point; anything but two in-range ints raises."""
+    if not isinstance(item, dict):
+        raise ValueError("vision answer has an invalid point")
+    x, y = item.get("x"), item.get("y")
+    # bool is an int subclass, and a digit string is a guess about intent
+    if not all(type(v) is int and 0 <= v <= 1000 for v in (x, y)):
+        raise ValueError("vision answer has an invalid point")
+    return (x, y)
+
+
+def _answer_object(response) -> dict:
+    data = strict_json(response) if isinstance(response, str) else response
+    if not isinstance(data, dict):
+        raise ValueError("vision answer is not a JSON object")
+    return data
+
+
+def parse_points(response, max_points: int) -> list:
+    """Points (0..1000 scale) from a JSON answer: 1..max_points of them, else ValueError."""
+    points = _answer_object(response).get("points")
+    if not isinstance(points, list) or not points:
+        raise ValueError("vision answer has no points")
+    if len(points) > max_points:
+        raise ValueError("vision answer has too many points")
+    return [_point(item) for item in points]
+
+
+def parse_shape_arrows(response) -> tuple:
+    """(shape point, [arrow points]) from a JSON answer; anything else raises."""
+    data = _answer_object(response)
+    shape = _point(data.get("shape"))
+    arrows = data.get("arrows")
+    if not isinstance(arrows, list) or not arrows:
+        raise ValueError("vision answer has no arrows")
+    if len(arrows) > ARROWS_MAX:
+        raise ValueError("vision answer has too many arrows")
+    return shape, [_point(item) for item in arrows]
 
 
 def parse_text(response) -> str:

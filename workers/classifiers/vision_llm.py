@@ -20,6 +20,9 @@ import subprocess
 
 from workers.classifiers.vision_backends import (
     GRID_TILES,
+    POINTS_MAX,
+    POINTS_SCHEMA,
+    SHAPE_ARROWS_SCHEMA,
     TEXT_SCHEMA,
     TILE_SCHEMA,
     backend_available,
@@ -32,6 +35,8 @@ from workers.classifiers.vision_backends import (
     parse_claude_output,
     parse_codex_output,
     parse_indices,
+    parse_points,
+    parse_shape_arrows,
     parse_text,
     run_cli,
     strict_json,
@@ -80,6 +85,24 @@ QWEN_KEY_ENV = "BAILIAN_TOKEN_PLAN_API_KEY"
 # Token Plan models answer in plain text unless told to use the schema tool,
 # and the CLI then ends with error_during_execution (checked on qwen3.7-plus).
 QWEN_TOOL_HINT = "Submit the answer by calling the structured_output tool; do not answer in plain text."
+
+POINTS_PROMPT = (
+    "The image is a screenshot of a CAPTCHA challenge; its header shows the task. "
+    "Task: {instruction}\n"
+    "Find the object(s) the task asks to click. Answer with one point at the centre of "
+    "each such object: exactly as many points as the task asks for, never more than "
+    "{max_points}. Coordinates are on a 0..1000 scale of the whole image: x from the "
+    "left edge, y from the top edge. Put the points into the \"points\" array. "
+    "Do NOT include explanations."
+)
+
+SHAPE_ARROWS_PROMPT = (
+    "The image is a screenshot of a CAPTCHA challenge. Below the header with the task "
+    "text the field holds one star-shaped figure and several arrowheads. Answer with "
+    "the centre of the star in \"shape\" and the centres of ALL arrowheads in "
+    "\"arrows\". Coordinates are on a 0..1000 scale of the whole image: x from the "
+    "left edge, y from the top edge. Do NOT include explanations."
+)
 
 TEXT_PROMPT = "Transcribe the Russian (Cyrillic) words in the CAPTCHA image exactly, letter by letter, in reading order along the curved baseline. Do not translate, do not autocorrect, keep original case, separate words with single spaces. Put only the transcription into the text field."
 
@@ -132,6 +155,9 @@ def _answer_summary(result) -> str:
     indices = result.get("indices") if isinstance(result, dict) else None
     if isinstance(indices, list):
         return f"{len(indices)} tile(s) selected"
+    points = result.get("points", result.get("arrows")) if isinstance(result, dict) else None
+    if isinstance(points, list):
+        return f"{len(points)} point(s)"
     return "no tile list"
 
 
@@ -145,6 +171,10 @@ class VisionLLMClassifier:
     falls back to its local classifier.
     """
 
+    # Class-level default as well: callers that build the classifier without
+    # __init__ (object.__new__) must get the same qwen command as before.
+    max_tool_calls = 5
+
     def __init__(self):
         from app.config import settings
 
@@ -153,6 +183,8 @@ class VisionLLMClassifier:
         self.claude_model = settings.claude_vision_model
         self.codex_model = settings.codex_vision_model
         self.timeout = settings.vision_timeout
+        # qwen CLI tool-call budget; hCaptcha raises it (see HcaptchaSolver.setup)
+        self.max_tool_calls = 5
         self.api_key = settings.bailian_api_key or os.environ.get("BAILIAN_TOKEN_PLAN_API_KEY")
 
         configured = parse_backend_list(settings.vision_backends)
@@ -198,6 +230,39 @@ class VisionLLMClassifier:
             text = await self._ask(image_path, TEXT_PROMPT, TEXT_SCHEMA, parse_text)
             print(f"Vision LLM: read {len(text)} text chars")
             return text
+        finally:
+            image_path.unlink(missing_ok=True)
+
+    async def locate_points(self, image_bytes: bytes, instruction: str,
+                            max_points: int = 1) -> List[tuple]:
+        """Centres of the objects the task names, (x, y) on a 0..1000 scale."""
+        if not self.enabled:
+            raise VisionLLMDisabledError("Vision LLM is disabled (no API key)")
+        max_points = max(1, min(int(max_points), POINTS_MAX))
+        image_path = self.temp_dir / f"captcha_{uuid.uuid4().hex[:8]}.png"
+        try:
+            image_path.write_bytes(image_bytes)
+            prompt = POINTS_PROMPT.format(
+                instruction=neutralize_instruction(instruction), max_points=max_points
+            )
+            points = await self._ask(image_path, prompt, POINTS_SCHEMA,
+                                     lambda response: parse_points(response, max_points))
+            print(f"Vision LLM: located {len(points)} point(s)")
+            return points
+        finally:
+            image_path.unlink(missing_ok=True)
+
+    async def locate_shape_and_arrows(self, image_bytes: bytes) -> tuple:
+        """(star centre, [arrowhead centres]), all on a 0..1000 scale."""
+        if not self.enabled:
+            raise VisionLLMDisabledError("Vision LLM is disabled (no API key)")
+        image_path = self.temp_dir / f"captcha_{uuid.uuid4().hex[:8]}.png"
+        try:
+            image_path.write_bytes(image_bytes)
+            shape, arrows = await self._ask(image_path, SHAPE_ARROWS_PROMPT,
+                                            SHAPE_ARROWS_SCHEMA, parse_shape_arrows)
+            print(f"Vision LLM: located a shape and {len(arrows)} arrow(s)")
+            return shape, arrows
         finally:
             image_path.unlink(missing_ok=True)
 
@@ -320,7 +385,7 @@ Instructions:
                 "--json-schema", f"@{schema_file}",
                 "--output-format", "json",
                 "--approval-mode", "plan",
-                "--max-tool-calls", "5",
+                "--max-tool-calls", str(self.max_tool_calls),
                 "--core-tools", "structured_output",
                 "--exclude-tools", *EXCLUDED_TOOLS,
                 "--max-wall-time", "150s"  # Замер 26.11: 60s не хватает на живую сетку
