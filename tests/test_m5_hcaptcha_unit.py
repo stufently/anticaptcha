@@ -576,7 +576,6 @@ function onSubmit(n) {
     assert len(stub.calls) == 1
 
 
-
 def test_H28_wait_outcome_error_gone_and_back():
     html = _dom(FEATHERS, init="paint(0); setSubmit('Verify Answers'); showError();")
 
@@ -710,16 +709,22 @@ def test_H34_count_takes_first_number_within_limit():
 
 
 def test_H35_grid_ignores_bool_index():
-    script = "function onSubmit(n) { setToken('%TOKEN%'); }"
     stub = StubVision(tiles=[[True, 0, 4]])
+    clicked = []
 
     async def body(page):
-        token = await _solver(stub)._solve_challenge(page, page)
-        return token, await page.evaluate("window.__tasks")
+        solver = _solver(stub)
 
-    token, tasks = asyncio.run(_run(_dom("Click on boats", field=_grid(), script=script, init=""), body))
-    assert token == TOKEN
-    assert tasks == [0, 4]
+        async def record(locator, **kwargs):
+            clicked.append(str(locator).split("selector=")[-1])
+
+        solver._click = record
+        ch = await solver._read_challenge(page)
+        return await solver._answer_grid(page, ch)
+
+    assert asyncio.run(_run(_dom("Click on boats", field=_grid(), init=""), body)) is True
+    # True is an int to Python, but not a tile index: tiles 0 and 4 only
+    assert clicked == ["'.task >> nth=0'>", "'.task >> nth=4'>"], clicked
 
 
 def test_H36_vision_error_keeps_type_drops_text():
