@@ -40,6 +40,7 @@ LABEL_MARGIN = 3
 PIECE_MIN_AREA = 600
 PIECE_MIN_CELL = 60       # px: a smaller blob on a card is a corner or a speck
 EDGE_LOW, EDGE_HIGH = 40, 120   # Canny thresholds for the drawn edges of piece cells
+EDGE_GREY = 2             # px of grey an edge pixel needs on every side
 PIECE_CLOSE = 7           # px kernel that joins the cells of one piece
 LINE_TOPHAT = 35          # outline strokes: brighter than their surroundings by this
 LINE_MIN_VALUE = 140
@@ -128,11 +129,15 @@ def find_pieces(image: np.ndarray, split: int) -> List[Shape]:
         label = _filled((saturation >= PIECE_MAX_SATURATION) & (value < LABEL_MAX_VALUE) & card)
         card &= ~cv2.dilate(label, np.ones((2 * LABEL_MARGIN + 1,) * 2, np.uint8)).astype(bool)
         grey = float(np.median(value[card & card_pixels]))
-        piece = (np.abs(value - grey) > PIECE_CONTRAST) & (saturation < PIECE_MAX_SATURATION) & card
+        grey_pixels = saturation < PIECE_MAX_SATURATION
+        piece = (np.abs(value - grey) > PIECE_CONTRAST) & grey_pixels & card
         piece = cv2.morphologyEx(piece.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         # a silver cell may shade through the card's grey: its drawn edges
-        # close it, and the fill below makes it solid
-        edges = cv2.Canny(gray, EDGE_LOW, EDGE_HIGH).astype(bool) & card
+        # close it, and the fill below makes it solid. Only edges with grey
+        # all around count: the rim of a coloured mark on the card is no cell.
+        grey_around = cv2.erode(grey_pixels.astype(np.uint8),
+                                np.ones((2 * EDGE_GREY + 1,) * 2, np.uint8)).astype(bool)
+        edges = cv2.Canny(gray, EDGE_LOW, EDGE_HIGH).astype(bool) & card & grey_around
         piece |= cv2.dilate(edges.astype(np.uint8), np.ones((3, 3), np.uint8))
         # the cells of a piece are drawn apart by a thin seam of card grey
         piece = cv2.morphologyEx(piece, cv2.MORPH_CLOSE,
@@ -260,19 +265,21 @@ async def drag(mouse, path: Sequence[Point], rng: random.Random,
     a button left down would turn the next click into a drag."""
     await mouse.move(*path[0])
     await mouse.down()
+    released = False
     try:
         await sleep(rng.uniform(*PRESS_PAUSE))
         for point in path[1:]:
             await mouse.move(*point)
             await sleep(rng.uniform(*STEP_PAUSE))
         await sleep(rng.uniform(*PRESS_PAUSE))
-    except BaseException:
-        try:
-            await asyncio.wait_for(mouse.up(), RELEASE_TIMEOUT)
-        except Exception:
-            pass
-        raise
-    await mouse.up()
+        await mouse.up()
+        released = True
+    finally:
+        if not released:
+            try:
+                await asyncio.wait_for(mouse.up(), RELEASE_TIMEOUT)
+            except Exception:
+                pass
 
 
 def outlines_task(prompt: str) -> bool:
