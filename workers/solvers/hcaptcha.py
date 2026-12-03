@@ -96,14 +96,19 @@ class HcaptchaSolver(BaseSolver):
         super().__init__()
         self.vision_classifier = None
         self._refreshes = 0
+        self._owns_classifier = False
+        self._token = None  # the token a wait saw, kept so it is not re-read
 
     async def setup(self):
         """Initialize solver: the vision classifier the challenge needs."""
         self._classifier()
 
     async def cleanup(self):
-        """Cleanup resources"""
-        pass
+        """Remove the temp directory of the classifier this solver created."""
+        if self._owns_classifier and isinstance(self.vision_classifier, VisionLLMClassifier):
+            self.vision_classifier.cleanup()
+            self.vision_classifier = None
+            self._owns_classifier = False
 
     def _classifier(self) -> VisionLLMClassifier:
         """The VisionLLMClassifier, created on first need.
@@ -118,6 +123,7 @@ class HcaptchaSolver(BaseSolver):
             # qwen4-max sometimes aborts the run on a budget of 5 (2 of 10)
             classifier.max_tool_calls = 10
             self.vision_classifier = classifier
+            self._owns_classifier = True
         return self.vision_classifier
 
     async def solve(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -214,10 +220,16 @@ class HcaptchaSolver(BaseSolver):
             locator.click(timeout=CLICK_TIMEOUT_MS, **kwargs), CLICK_TIMEOUT_MS / 1000 + 1
         )
 
-    async def _screenshot(self, locator) -> bytes:
-        return await asyncio.wait_for(
-            locator.screenshot(timeout=CLICK_TIMEOUT_MS), CLICK_TIMEOUT_MS / 1000 + 1
-        )
+    async def _screenshot(self, locator, deadline: Optional[float] = None) -> Optional[bytes]:
+        """Screenshot of `locator`, or None when the page has made it empty or
+        bigger than MAX_SHOT_SIDE since it was read: the size is checked again
+        right before the shot (the page sets it, and an unbounded canvas would
+        be rendered into memory)."""
+        budget = min(CLICK_TIMEOUT_MS / 1000, self._budget(deadline))
+        box = await self._bounded(locator.bounding_box(), deadline)
+        if not box or not (0 < box["width"] <= MAX_SHOT_SIDE and 0 < box["height"] <= MAX_SHOT_SIDE):
+            return None
+        return await asyncio.wait_for(locator.screenshot(timeout=budget * 1000), budget + 1)
 
     async def _text(self, root, selector: str, deadline: Optional[float] = None) -> str:
         """Whitespace-normalized text of the first match; "" when there is none."""
@@ -292,12 +304,13 @@ class HcaptchaSolver(BaseSolver):
         pictures. The prompt is the same on page 2, so it decides nothing."""
         ch = await self._read_challenge(root, deadline)
         if ch["kind"] == "canvas":
-            shot = await self._screenshot(root.locator(CANVAS).first)
-            return ("canvas", hashlib.sha256(shot).hexdigest())
+            shot = await self._screenshot(root.locator(CANVAS).first, deadline)
+            if shot is not None:
+                return ("canvas", hashlib.sha256(shot).hexdigest())
         if ch["kind"] == "grid":
             images = await self._bounded(root.locator(TASK_IMAGE).evaluate_all(TASK_IMAGES_JS), deadline)
             return ("grid", tuple(images))
-        return ("unsupported", ch["prompt"], ch["submit"])
+        return ("unsupported", ch["prompt"], ch["submit"], ch["kind"])
 
     async def _solve_challenge(self, page, root) -> str:
         """Answer the challenge round after round until hCaptcha issues a token."""
@@ -322,13 +335,13 @@ class HcaptchaSolver(BaseSolver):
             if "Verify" in submit:
                 outcome = await self._wait_outcome(page, root, OUTCOME_TIMEOUT, stale_error)
                 if outcome == "token":
-                    return await self._read_token(page)
+                    return self._token
                 if outcome == "retry":
                     return await self._settle_retry(page, root, before)
                 raise RuntimeError("hCaptcha: no outcome after verify")
             change = await self._wait_page_change(page, root, before, stale_error)
             if change == "token":
-                return await self._read_token(page)
+                return self._token
             if change == "retry":
                 return await self._settle_retry(page, root, before)
             if change != "changed":
@@ -340,7 +353,7 @@ class HcaptchaSolver(BaseSolver):
         so the next round does not answer the old picture. The token, if one
         arrives meanwhile; None otherwise (the next round starts either way)."""
         if await self._wait_page_change(page, root, before, stale_error=True) == "token":
-            return await self._read_token(page)
+            return self._token
         return None
 
     async def _answer_page(self, page, root, round_no: int, page_no: int) -> Optional[str]:
@@ -365,7 +378,7 @@ class HcaptchaSolver(BaseSolver):
             if await self._wait_page_change(
                 page, root, before, await self._error_visible(root)
             ) == "token":
-                return await self._read_token(page)
+                return self._token
 
     async def _answer(self, root, ch) -> bool:
         """Click the answer; False when there is nothing to click."""
@@ -393,6 +406,8 @@ class HcaptchaSolver(BaseSolver):
     async def _answer_canvas(self, root, ch) -> bool:
         canvas = root.locator(CANVAS).first
         shot = await self._screenshot(canvas)
+        if shot is None:
+            return False
         shot_w, shot_h = Image.open(io.BytesIO(shot)).size
         classifier = self._classifier()
         prompt = ch["prompt"]
@@ -428,6 +443,8 @@ class HcaptchaSolver(BaseSolver):
 
     async def _answer_grid(self, root, ch) -> bool:
         shot = await self._screenshot(root.locator(TASK_GRID).first)
+        if shot is None:
+            return False
         indices = await self._vision(self._classifier().classify_tiles(shot, ch["prompt"], "3x3"))
         picked = list(dict.fromkeys(i for i in indices if type(i) is int and 0 <= i < GRID_TASKS))
         print(f"hCaptcha: {len(picked)} tile(s) selected")
@@ -438,8 +455,10 @@ class HcaptchaSolver(BaseSolver):
     async def _wait_page_change(self, page, root, before, stale_error: bool = False) -> str:
         """After Next: "token", "retry" (error shown), "changed" or "timeout"."""
         deadline = time.monotonic() + OUTCOME_TIMEOUT
+        unsupported_seen = False
         while True:
-            if await self._read_token(page, deadline):
+            self._token = await self._read_token(page, deadline)
+            if self._token:
                 return "token"
             error = await self._error_visible(root, deadline)
             if error and not stale_error:
@@ -451,9 +470,16 @@ class HcaptchaSolver(BaseSolver):
             except Exception:
                 now = None  # a read that did not answer is no news
             if now is not None and now != before:
-                return "changed"
+                if now[0] != "unsupported" or before[0] == "unsupported":
+                    return "changed"
+                # the old task gone and nothing answerable yet may be the next
+                # one still loading: wait for it, and take "unsupported" as
+                # the new page only if that is still what shows at the deadline
+                unsupported_seen = True
+            elif now is not None:
+                unsupported_seen = False
             if time.monotonic() >= deadline:
-                return "timeout"
+                return "changed" if unsupported_seen else "timeout"
             await asyncio.sleep(CHALLENGE_POLL_INTERVAL)
 
     async def _wait_outcome(self, page, root, timeout: float = OUTCOME_TIMEOUT,
@@ -466,7 +492,8 @@ class HcaptchaSolver(BaseSolver):
         """
         deadline = time.monotonic() + timeout
         while True:
-            if await self._read_token(page, deadline):
+            self._token = await self._read_token(page, deadline)
+            if self._token:
                 return "token"
             error = await self._error_visible(root, deadline)
             if error and not stale_error:
