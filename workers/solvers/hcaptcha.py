@@ -9,7 +9,7 @@ from typing import Any, Dict, Optional
 import numpy as np
 from PIL import Image
 
-from workers.classifiers.vision_llm import VisionLLMClassifier
+from workers.classifiers.vision_llm import VisionLLMClassifier, VisionLLMDisabledError
 from workers.solvers.hcaptcha_arrows import pick_arrows
 from workers.solvers.url_guard import validate_page_url
 from workers.solvers.widget_page import check_browser_input, install_widget_page
@@ -51,6 +51,13 @@ CANVAS = "canvas"
 TASK = ".task"
 TASK_GRID = ".task-grid"
 TASK_IMAGE = ".task-image"
+# "... as the example": the example picture sits in the header, outside the
+# grid (live DOM), so the model is shown both
+EXAMPLE = ".challenge-example"
+EXAMPLE_SEPARATOR = 6   # px of the red line between the example and the grid
+# the header keeps an example box on tasks that have none: only a task that
+# speaks of an example gets one
+EXAMPLE_WORD = re.compile(r"\bexamples?\b", re.IGNORECASE)
 GRID_TASKS = 9
 
 # The picture of a grid tile is the background of `.task-image .image`; the
@@ -88,6 +95,9 @@ LOADING_GREY_SHARE = 0.8    # share of light neutral-grey pixels below the heade
 HEADER_SHARE = 0.25         # top of the canvas that holds the task text
 # The model may think for over a minute; hCaptcha may replace the page meanwhile
 MAX_STALE = 2
+# A backend call that times out or answers nothing (live: qwen past 90 s on a
+# hard grid) refreshes the task this many times per solve before it ends it.
+MAX_VISION_FAILURES = 2
 # The page sets the size of the canvas / grid: a bigger one is not screenshotted
 MAX_SHOT_SIDE = 1000
 
@@ -149,6 +159,7 @@ class HcaptchaSolver(BaseSolver):
         self._owns_classifier = False
         self._token = None  # the token a wait saw, kept so it is not re-read
         self._page = None   # the page of the challenge being solved (mouse clicks)
+        self._vision_failures = 0
 
     async def setup(self):
         """Initialize solver: the vision classifier the challenge needs."""
@@ -368,6 +379,7 @@ class HcaptchaSolver(BaseSolver):
         """Answer the challenge round after round until hCaptcha issues a token."""
         self._refreshes = 0
         self._page = page  # canvas clicks go through page.mouse
+        self._vision_failures = 0
         for round_no in range(MAX_ROUNDS):
             token = await self._play_round(page, root, round_no)
             if token:
@@ -523,9 +535,11 @@ class HcaptchaSolver(BaseSolver):
         return max(1, min(value, limit))
 
     async def _vision(self, call):
-        """The classifier's answer; None when the answer did not parse (a
-        ValueError: wrong shape or count), so the caller refreshes the task
-        instead of failing it. Any other failure ends the solve."""
+        """The classifier's answer; None when the caller should refresh the
+        task instead of failing it: the answer did not parse (a ValueError:
+        wrong shape or count), or the backend failed (timeout, no answer) and
+        fewer than MAX_VISION_FAILURES such failures were seen in this solve.
+        A disabled classifier (no key) and any failure past that end the solve."""
         try:
             return await call
         except asyncio.CancelledError:
@@ -534,6 +548,11 @@ class HcaptchaSolver(BaseSolver):
             print("hCaptcha: vision answer unusable, refreshing")
             return None
         except Exception as exc:
+            if not isinstance(exc, VisionLLMDisabledError) and self._vision_failures < MAX_VISION_FAILURES:
+                self._vision_failures += 1
+                print(f"hCaptcha: vision backend failed ({type(exc).__name__}), "
+                      f"refreshing ({self._vision_failures}/{MAX_VISION_FAILURES})")
+                return None
             # type only: the message may quote the attacker-shaped answer
             raise RuntimeError(
                 f"hCaptcha: vision classifier unavailable ({type(exc).__name__})"
@@ -585,13 +604,47 @@ class HcaptchaSolver(BaseSolver):
             await self._click_at(canvas, x, y)
         return True
 
+    async def _example_shot(self, root) -> Optional[bytes]:
+        """Screenshot of the task's example picture; None when there is none
+        (or it is hidden, empty or oversized)."""
+        locator = root.locator(EXAMPLE).first
+        try:
+            if not await self._bounded(locator.count()):
+                return None
+            return await self._screenshot(locator)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _with_example(grid_png: bytes, example_png: bytes) -> bytes:
+        """One image for the model: the example (scaled to a tile's height),
+        a red line, the grid below."""
+        grid = Image.open(io.BytesIO(grid_png)).convert("RGB")
+        example = Image.open(io.BytesIO(example_png)).convert("RGB")
+        side = max(1, grid.height // 3)
+        width = max(1, round(example.width * side / max(1, example.height)))
+        example = example.resize((min(width, grid.width), side))
+        out = Image.new("RGB", (grid.width, side + EXAMPLE_SEPARATOR + grid.height), "white")
+        out.paste(example, ((grid.width - example.width) // 2, 0))
+        out.paste((220, 0, 0), (0, side, grid.width, side + EXAMPLE_SEPARATOR))
+        out.paste(grid, (0, side + EXAMPLE_SEPARATOR))
+        buffer = io.BytesIO()
+        out.save(buffer, format="PNG")
+        return buffer.getvalue()
+
     async def _answer_grid(self, root, ch):
         grid = root.locator(TASK_GRID).first
         shot = await self._settled_shot(grid, check_loading=False)
         if shot is None:
             print("hCaptcha: the grid did not finish loading")
             return False
-        indices = await self._vision(self._classifier().classify_tiles(shot, ch["prompt"], "3x3"))
+        example = await self._example_shot(root) if EXAMPLE_WORD.search(ch["prompt"]) else None
+        image = self._with_example(shot, example) if example else shot
+        if example:
+            print("hCaptcha: the task has an example picture, shown with the grid")
+        indices = await self._vision(
+            self._classifier().classify_tiles(image, ch["prompt"], "3x3", example=bool(example))
+        )
         if indices is None:
             return False
         picked = list(dict.fromkeys(i for i in indices if type(i) is int and 0 <= i < GRID_TASKS))

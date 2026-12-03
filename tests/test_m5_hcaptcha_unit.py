@@ -182,8 +182,8 @@ class StubVision(VisionLLMClassifier):
         self.shots.append(image_bytes)
         return self.arrows.pop(0)
 
-    async def classify_tiles(self, image_bytes, instruction, grid_size="3x3"):
-        self.calls.append(("classify_tiles", instruction, grid_size))
+    async def classify_tiles(self, image_bytes, instruction, grid_size="3x3", example=False):
+        self.calls.append(("classify_tiles", instruction, grid_size) + (("example",) if example else ()))
         self.shots.append(image_bytes)
         return self.tiles.pop(0)
 
@@ -751,8 +751,11 @@ def test_H36_vision_error_keeps_type_drops_text():
     async def failing():
         raise OSError("model said: the bird is at 123,456")
 
+    solver = HcaptchaSolver()
+    # the first MAX_VISION_FAILURES backend failures refresh (1.4.2), the next ends the solve
+    solver._vision_failures = hcaptcha_mod.MAX_VISION_FAILURES
     with pytest.raises(RuntimeError) as caught:
-        asyncio.run(HcaptchaSolver()._vision(failing()))
+        asyncio.run(solver._vision(failing()))
     message = str(caught.value)
     assert message == "hCaptcha: vision classifier unavailable (OSError)"
     assert "123" not in message and caught.value.__cause__ is None

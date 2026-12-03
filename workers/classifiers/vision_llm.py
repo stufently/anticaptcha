@@ -86,6 +86,12 @@ QWEN_KEY_ENV = "BAILIAN_TOKEN_PLAN_API_KEY"
 # and the CLI then ends with error_during_execution (checked on qwen3.7-plus).
 QWEN_TOOL_HINT = "Submit the answer by calling the structured_output tool; do not answer in plain text."
 
+EXAMPLE_HINT = (
+    "\n- Above the grid, in a strip separated by a red line, is the EXAMPLE picture the "
+    "task refers to. It is not a tile and has no number: compare the tiles with it. "
+    "The tiles are only the 3x3 grid below the red line"
+)
+
 POINTS_PROMPT = (
     "The image is a screenshot of a CAPTCHA challenge; its header shows the task. "
     "Task: {instruction}\n"
@@ -202,16 +208,21 @@ class VisionLLMClassifier:
         self,
         image_bytes: bytes,
         instruction: str,
-        grid_size: str = "3x3"
+        grid_size: str = "3x3",
+        example: bool = False,
     ) -> List[int]:
-        """Tile indices to click, e.g. [0, 3, 6] for "Select all bicycles"."""
+        """Tile indices to click, e.g. [0, 3, 6] for "Select all bicycles".
+
+        `example`: the image carries the task's example picture in a strip
+        above a red line, and the grid below it (hCaptcha "... as the example").
+        """
         if not self.enabled:
             raise VisionLLMDisabledError("Vision LLM is disabled (no API key)")
         tiles = GRID_TILES.get(grid_size, GRID_TILES["3x3"])
         image_path = self.temp_dir / f"captcha_{uuid.uuid4().hex[:8]}.png"
         try:
             image_path.write_bytes(image_bytes)
-            prompt = self._build_prompt(neutralize_instruction(instruction), grid_size)
+            prompt = self._build_prompt(neutralize_instruction(instruction), grid_size, example)
             return await self._ask(image_path, prompt, TILE_SCHEMA,
                                    lambda response: self._parse_response(response, tiles))
         finally:
@@ -294,7 +305,7 @@ class VisionLLMClassifier:
             return result
         raise last_error
 
-    def _build_prompt(self, instruction: str, grid_size: str) -> str:
+    def _build_prompt(self, instruction: str, grid_size: str, example: bool = False) -> str:
         """Создает prompt для vision model"""
 
         grid_info = {
@@ -308,7 +319,7 @@ class VisionLLMClassifier:
 Analyze this CAPTCHA image and identify which tiles contain the requested object.
 
 Instructions:
-- The image is divided into {grid_info.get(grid_size, grid_info['3x3'])}
+- The image is divided into {grid_info.get(grid_size, grid_info['3x3'])}{EXAMPLE_HINT if example else ""}
 - Task: {instruction}
 - Answer with the tile indices to click in the "indices" array
 - Example: [0, 3, 6] means click tiles 0, 3, and 6

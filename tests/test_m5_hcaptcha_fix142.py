@@ -390,3 +390,132 @@ def test_H52_log_has_prompt_and_click_coordinates(capsys):
     assert f"clicking ({x1},{y1}), ({x2},{y2}) on a {CANVAS_W}x{CANVAS_H} canvas" in out
     # control characters and length of the page's text are bounded in the log
     assert _log_prompt("a\nb\x1bc" + "x" * 500) == "a b c" + "x" * (hcaptcha_mod.PROMPT_LOG_CHARS - 5)
+
+
+def test_H54_backend_timeout_refreshes_a_limited_number_of_times():
+    """Live task 57: qwen timed out (90 s) on one grid and the task failed."""
+    from workers.classifiers.vision_llm import VisionLLMDisabledError
+
+    async def timed_out():
+        raise RuntimeError("Vision LLM classification timed out")
+
+    async def disabled():
+        raise VisionLLMDisabledError("no key")
+
+    async def answer():
+        return [(1, 2)]
+
+    solver = HcaptchaSolver()
+    for n in range(hcaptcha_mod.MAX_VISION_FAILURES):
+        assert asyncio.run(solver._vision(timed_out())) is None, n
+    assert asyncio.run(solver._vision(answer())) == [(1, 2)]
+    try:
+        asyncio.run(solver._vision(timed_out()))
+    except RuntimeError as exc:
+        assert str(exc) == "hCaptcha: vision classifier unavailable (RuntimeError)"
+    else:
+        raise AssertionError("a failure past the budget must end the solve")
+    # a disabled classifier ends the solve at once
+    try:
+        asyncio.run(HcaptchaSolver()._vision(disabled()))
+    except RuntimeError as exc:
+        assert "VisionLLMDisabledError" in str(exc)
+    else:
+        raise AssertionError("a disabled classifier must end the solve")
+
+
+def test_H55_timed_out_backend_refreshes_then_solves():
+    script = """
+function onRefresh(n) { paint(50 + n); }
+function onSubmit(n) { setToken('%TOKEN%'); }
+"""
+
+    class TimesOutOnce(StubVision):
+        async def locate_points(self, image_bytes, instruction, max_points=1):
+            if not self.calls:
+                self.calls.append(("timeout",))
+                raise RuntimeError("Vision LLM classification timed out")
+            return await super().locate_points(image_bytes, instruction, max_points)
+
+    stub = TimesOutOnce(points=[[(500, 500)]])
+    token, rounds, (clicks, submits, refreshes) = asyncio.run(
+        _run(_dom(FEATHERS, script=script), lambda page: _solve_counting(page, stub))
+    )
+    assert token == TOKEN
+    assert refreshes == 1 and len(clicks) == 1
+    assert submits == ["Verify Answers"]
+
+
+EXAMPLE_DIV = ('<div class="challenge-example" style="width:90px;height:90px;'
+               'background: rgb(250, 200, 0)"></div>')
+
+
+def test_H56_grid_example_picture_goes_to_the_model():
+    """Live task 60: "Pick all items with the same number of wheels as the
+    example" lost 3 rounds; the example sits in the header, outside the grid
+    that was screenshotted, so the model never saw it."""
+    script = "function onSubmit(n) { setToken('%TOKEN%'); }"
+    prompt = "Pick all items with the same number of wheels as the example"
+    stub = StubVision(tiles=[[2, 6]])
+
+    async def body(page):
+        await page.evaluate("html => document.body.insertAdjacentHTML('afterbegin', html)", EXAMPLE_DIV)
+        token = await _solver(stub)._solve_challenge(page, page)
+        return token, await page.evaluate("window.__tasks")
+
+    from test_m5_hcaptcha_unit import _grid
+    token, tasks = asyncio.run(_run(_dom(prompt, field=_grid(), script=script, init=""), body))
+    assert token == TOKEN and tasks == [2, 6]
+    assert stub.calls == [("classify_tiles", prompt, "3x3", "example")]
+    image = Image.open(io.BytesIO(stub.shots[0])).convert("RGB")
+    side = 360 // 3
+    sep = hcaptcha_mod.EXAMPLE_SEPARATOR
+    assert abs(image.width - 360) <= 4 and abs(image.height - (360 + side + sep)) <= 6, image.size
+    # the example (yellow) in the middle of the top strip, the red line, the grid below
+    assert image.getpixel((image.width // 2, side // 2)) == (250, 200, 0)
+    assert image.getpixel((5, side + sep // 2)) == (220, 0, 0)
+    grid_top = image.getpixel((60, side + sep + 60))
+    assert grid_top not in ((250, 200, 0), (220, 0, 0), (255, 255, 255)), grid_top
+
+
+def test_H57_hidden_example_is_not_shown():
+    script = "function onSubmit(n) { setToken('%TOKEN%'); }"
+    stub = StubVision(tiles=[[1]])
+    hidden = EXAMPLE_DIV.replace("width:90px", "display:none;width:90px")
+
+    async def body(page):
+        await page.evaluate("html => document.body.insertAdjacentHTML('afterbegin', html)", hidden)
+        return await _solver(stub)._solve_challenge(page, page)
+
+    from test_m5_hcaptcha_unit import _grid
+    prompt = "Click on boats like the example"
+    assert asyncio.run(_run(_dom(prompt, field=_grid(), script=script, init=""), body)) == TOKEN
+    assert stub.calls == [("classify_tiles", prompt, "3x3")]
+    image = Image.open(io.BytesIO(stub.shots[0]))
+    assert abs(image.height - 360) <= 4, image.size
+
+
+def test_H59_example_box_without_example_task_is_not_shown():
+    script = "function onSubmit(n) { setToken('%TOKEN%'); }"
+    stub = StubVision(tiles=[[1]])
+
+    async def body(page):
+        await page.evaluate("html => document.body.insertAdjacentHTML('afterbegin', html)", EXAMPLE_DIV)
+        return await _solver(stub)._solve_challenge(page, page)
+
+    from test_m5_hcaptcha_unit import _grid
+    prompt = "Tap everything that lights up when you press a button"
+    assert asyncio.run(_run(_dom(prompt, field=_grid(), script=script, init=""), body)) == TOKEN
+    assert stub.calls == [("classify_tiles", prompt, "3x3")]
+
+
+def test_H58_grid_prompt_mentions_example_only_when_shown():
+    from workers.classifiers.vision_llm import VisionLLMClassifier
+    classifier = object.__new__(VisionLLMClassifier)
+    plain = classifier._build_prompt("Pick items like the example", "3x3")
+    with_example = classifier._build_prompt("Pick items like the example", "3x3", True)
+    assert "red line" not in plain
+    assert "red line" in with_example and "not a tile" in with_example
+    assert with_example.replace(
+        "\n- Above the grid" + with_example.split("\n- Above the grid")[1].split("\n- Task")[0], ""
+    ) == plain
