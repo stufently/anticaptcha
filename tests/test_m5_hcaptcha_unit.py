@@ -291,8 +291,9 @@ function onSubmit(n) {
 def test_H11_rounds_exhausted():
     script = """
 function onSubmit(n) {
+  // the error stays up for several poll intervals before the new task
   setTimeout(showError, 50);
-  setTimeout(function () { newChallenge(n); hideError(); }, 250);
+  setTimeout(function () { newChallenge(n); hideError(); }, 800);
 }
 """
     stub = StubVision(points=[[(500, 500)]])
@@ -485,3 +486,276 @@ def test_H17_late_token_while_waiting_for_challenge(monkeypatch):
     assert shots == []
     assert stub.calls == []
     assert refreshes == 3
+
+
+# --- mutation-run follow-ups --------------------------------------------------
+
+
+def _count_rounds(solver):
+    """Wrap `_play_round`: the list of round numbers that were played."""
+    rounds = []
+    real = solver._play_round
+
+    async def play(page, root, round_no):
+        rounds.append(round_no)
+        return await real(page, root, round_no)
+
+    solver._play_round = play
+    return rounds
+
+
+async def _solve_counting(page, stub):
+    solver = _solver(stub)
+    rounds = _count_rounds(solver)
+    token = await solver._solve_challenge(page, page)
+    state = await page.evaluate("[window.__clicks, window.__submits, window.__refreshes]")
+    return token, rounds, state
+
+
+def test_H25_next_is_not_verify():
+    script = """
+function onSubmit(n) {
+  if (window.__page === 1) {
+    window.__page = 2;
+    paint(5);
+    setSubmit('Skip Challenge, page 2 of 2');
+  } else {
+    setToken('%TOKEN%');
+  }
+}
+"""
+    stub = StubVision(points=[[(500, 500)]])
+    token, rounds, (clicks, submits, _) = asyncio.run(
+        _run(_dom(FEATHERS, script=script, pages=2), lambda page: _solve_counting(page, stub))
+    )
+    assert token == TOKEN
+    assert rounds == [0]  # both pages in one round: Next did not end it
+    assert submits == ["Next Challenge, page 1 of 2", "Verify Answers"]
+
+
+def test_H26_error_after_next_starts_new_round():
+    script = """
+function onSubmit(n) {
+  if (n === 1) {
+    setTimeout(showError, 50);
+    setTimeout(function () { newChallenge(3); hideError(); }, 700);
+  } else if (n === 2) {
+    window.__page = 2;
+    paint(9);
+    setSubmit('Skip Challenge, page 2 of 2');
+  } else {
+    setToken('%TOKEN%');
+  }
+}
+"""
+    stub = StubVision(points=[[(500, 500)]])
+    token, rounds, (_, submits, _) = asyncio.run(
+        _run(_dom(FEATHERS, script=script, pages=2), lambda page: _solve_counting(page, stub))
+    )
+    assert token == TOKEN
+    assert rounds == [0, 1]
+    assert submits == ["Next Challenge, page 1 of 2"] * 2 + ["Verify Answers"]
+
+
+def test_H27_error_already_shown_at_verify_is_stale():
+    # the error from before Verify stays up; hCaptcha then redraws and issues a token
+    script = """
+function onSubmit(n) {
+  setTimeout(function () { paint(11); }, 100);
+  setTimeout(function () { setToken('%TOKEN%'); }, 1500);
+}
+"""
+    stub = StubVision(points=[[(500, 500)]])
+    token, rounds, (_, submits, _) = asyncio.run(
+        _run(_dom(FEATHERS, script=script, init="paint(0); showError();"),
+             lambda page: _solve_counting(page, stub))
+    )
+    assert token == TOKEN
+    assert rounds == [0]
+    assert submits == ["Verify Answers"]
+    assert len(stub.calls) == 1
+
+
+
+def test_H28_wait_outcome_error_gone_and_back():
+    html = _dom(FEATHERS, init="paint(0); setSubmit('Verify Answers'); showError();")
+
+    async def body(page):
+        solver = _solver(StubVision())
+        steady = await solver._wait_outcome(page, page, 1, stale_error=True)
+        await page.evaluate("showError(); setTimeout(hideError, 300); setTimeout(showError, 900);")
+        flicker = await solver._wait_outcome(page, page, 4, stale_error=True)
+        return steady, flicker
+
+    assert asyncio.run(_run(html, body)) == ("timeout", "retry")
+
+
+def test_H29_wait_page_change_error_gone_and_back(monkeypatch):
+    monkeypatch.setattr(hcaptcha_mod, "OUTCOME_TIMEOUT", 4)
+    html = _dom(FEATHERS, init="paint(0); showError();")
+
+    async def body(page):
+        solver = _solver(StubVision())
+        before = await solver._fingerprint(page)
+        await page.evaluate("setTimeout(hideError, 300); setTimeout(showError, 900);")
+        return await solver._wait_page_change(page, page, before, stale_error=True)
+
+    assert asyncio.run(_run(html, body)) == "retry"
+
+
+def test_H30_refresh_waits_despite_shown_error():
+    script = """
+function onRefresh(n) {
+  setTimeout(function () {
+    document.getElementById('field').innerHTML = '%CANVAS%';
+    paint(n);
+  }, 600);
+}
+function onSubmit(n) { setToken('%TOKEN%'); }
+""".replace("%CANVAS%", CANVAS)
+    stub = StubVision(points=[[(500, 500)]])
+    token, rounds, (clicks, submits, refreshes) = asyncio.run(
+        _run(_dom(FEATHERS, field=_four_tasks(), script=script, init="showError();"),
+             lambda page: _solve_counting(page, stub))
+    )
+    assert token == TOKEN
+    assert refreshes == 1  # the refresh was waited out, not repeated
+    assert submits == ["Verify Answers"] and len(clicks) == 1
+
+
+def test_H31_next_to_unsupported_page_refreshes(monkeypatch):
+    monkeypatch.setattr(hcaptcha_mod, "OUTCOME_TIMEOUT", 1.5)
+    script = """
+function onSubmit(n) {
+  if (n === 1) {
+    window.__page = 2;
+    document.getElementById('field').innerHTML = '%TASKS%';
+    setSubmit('Skip Challenge, page 2 of 2');
+  } else {
+    setToken('%TOKEN%');
+  }
+}
+function onRefresh(n) {
+  document.getElementById('field').innerHTML = '%CANVAS%';
+  paint(20 + n);
+}
+""".replace("%CANVAS%", CANVAS).replace("%TASKS%", _four_tasks())
+    stub = StubVision(points=[[(500, 500)]])
+    token, rounds, (clicks, submits, refreshes) = asyncio.run(
+        _run(_dom(FEATHERS, script=script, pages=2), lambda page: _solve_counting(page, stub))
+    )
+    assert token == TOKEN
+    assert rounds == [0] and refreshes == 1
+    assert submits == ["Next Challenge, page 1 of 2", "Verify Answers"]
+
+
+def test_H32_fewer_arrows_than_asked_refreshes():
+    lone = (120, 200)
+    script = """
+function onRefresh(n) {
+  document.querySelector('.prompt-text').textContent = '%FEATHERS%';
+  paint(n);
+}
+function onSubmit(n) { setToken('%TOKEN%'); }
+""".replace("%FEATHERS%", FEATHERS)
+    html = _dom("Click the 2 ARROWS pointing towards the shape", script=script,
+                init=f"drawImage('{_uri(draw_scene([(lone[0], lone[1], 0.0)]))}');")
+    stub = StubVision(points=[[(500, 500)]], arrows=[(_scaled(STAR), [_scaled(lone)])])
+    token, rounds, (clicks, submits, refreshes) = asyncio.run(
+        _run(html, lambda page: _solve_counting(page, stub))
+    )
+    assert token == TOKEN
+    assert refreshes == 1
+    assert [c[0] for c in stub.calls] == ["locate_shape_and_arrows", "locate_points"]
+    # the one arrow found was not clicked; only the answer to the new task was
+    assert len(clicks) == 1 and _near(clicks[0], (CANVAS_W / 2, CANVAS_H / 2), 2), clicks
+
+
+class _Element:
+    """A locator stand-in with a fixed bounding box that counts screenshots."""
+
+    def __init__(self, box):
+        self.box = box
+        self.shots = 0
+
+    async def bounding_box(self):
+        return self.box
+
+    async def screenshot(self, timeout=None):
+        self.shots += 1
+        return b"png"
+
+
+def test_H33_screenshot_rechecks_size():
+    solver = HcaptchaSolver()
+    for box in ({"x": 0, "y": 0, "width": 2000, "height": 2000},
+                {"x": 0, "y": 0, "width": 500, "height": 1001},
+                {"x": 0, "y": 0, "width": 0, "height": 470},
+                None):
+        element = _Element(box)
+        assert asyncio.run(solver._screenshot(element)) is None, box
+        assert element.shots == 0, box
+    element = _Element({"x": 0, "y": 0, "width": 1000, "height": 1000})
+    assert asyncio.run(solver._screenshot(element)) == b"png"
+    assert element.shots == 1
+
+
+def test_H34_count_takes_first_number_within_limit():
+    count = HcaptchaSolver._count
+    assert count("Click the 2 ARROWS of 5 pointing towards the shape", 16) == 2
+    assert count("Click the animal with feathers", 6) == 1
+    assert count("Click all 40 birds", 6) == 6
+    assert count("Click all 40 arrows", 16) == 16
+    assert count("Click 0 arrows", 16) == 1
+
+
+def test_H35_grid_ignores_bool_index():
+    script = "function onSubmit(n) { setToken('%TOKEN%'); }"
+    stub = StubVision(tiles=[[True, 0, 4]])
+
+    async def body(page):
+        token = await _solver(stub)._solve_challenge(page, page)
+        return token, await page.evaluate("window.__tasks")
+
+    token, tasks = asyncio.run(_run(_dom("Click on boats", field=_grid(), script=script, init=""), body))
+    assert token == TOKEN
+    assert tasks == [0, 4]
+
+
+def test_H36_vision_error_keeps_type_drops_text():
+    async def failing():
+        raise ValueError("model said: the bird is at 123,456")
+
+    with pytest.raises(RuntimeError) as caught:
+        asyncio.run(HcaptchaSolver()._vision(failing()))
+    message = str(caught.value)
+    assert message == "hCaptcha: vision classifier unavailable (ValueError)"
+    assert "123" not in message and caught.value.__cause__ is None
+
+
+def test_H37_canvas_with_tasks_is_unsupported():
+    async def body(page):
+        return await _solver(StubVision())._read_challenge(page)
+
+    ch = asyncio.run(_run(_dom(FEATHERS, field=CANVAS + _four_tasks()), body))
+    assert ch["kind"] == "unsupported" and ch["box"] is None, ch
+
+
+def test_H38_back_on_page_one_is_retry():
+    # no error banner at all: a new challenge on page 1 is the only signal
+    script = """
+function onSubmit(n) {
+  if (n === 1) {
+    setTimeout(function () { newChallenge(3); }, 300);
+  } else {
+    setToken('%TOKEN%');
+  }
+}
+"""
+    stub = StubVision(points=[[(500, 500)]])
+    token, rounds, (_, submits, _) = asyncio.run(
+        _run(_dom(FEATHERS, script=script), lambda page: _solve_counting(page, stub))
+    )
+    assert token == TOKEN
+    assert rounds == [0, 1]
+    assert submits == ["Verify Answers"] * 2

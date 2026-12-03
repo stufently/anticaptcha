@@ -113,3 +113,90 @@ def test_H04_fewer_than_k():
     picked = pick_arrows(png, STAR, [spot], 2)
     assert len(picked) == 1, picked
     assert near(picked[0], spot), picked
+
+
+# --- mutation-run follow-ups: each test pins one rule of the algorithm ------
+
+# A real arrowhead is not symmetric: one barb runs further back. Then the hull
+# point farthest from the notch is the long barb, and only the rule "farthest
+# from the middle of the barbs" still finds the tip.
+ASYMMETRIC_SHAPE = [(1.0, 0.0), (-0.7, 0.7), (-0.1, 0.0), (-1.4, -1.0)]
+
+
+def _blank():
+    noise = np.random.RandomState(3).randint(-15, 15, (SIZE[1], SIZE[0], 3))
+    return Image.fromarray(np.clip(np.array(BACKGROUND, dtype=int) + noise, 0, 255).astype("uint8"), "RGB")
+
+
+def _png(image):
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _shape(cx, cy, angle, shape, scale):
+    cos, sin = math.cos(angle), math.sin(angle)
+    return [(cx + scale * (x * cos - y * sin), cy + scale * (x * sin + y * cos)) for x, y in shape]
+
+
+def test_H18_tip_of_asymmetric_arrow():
+    center = (250, 235)
+    for step in range(8):
+        drawn = 45 * step + 10
+        image = _blank()
+        ImageDraw.Draw(image).polygon(
+            _shape(*center, math.radians(drawn), ASYMMETRIC_SHAPE, 22),
+            fill=ARROW_FILL, outline=OUTLINE, width=2,
+        )
+        found = arrow_at(decode_png(_png(image)), center)
+        assert found is not None, drawn
+        (cx, cy), (tx, ty) = found
+        got = math.degrees(math.atan2(ty - cy, tx - cx))
+        assert abs((got - drawn + 180) % 360 - 180) <= 20, f"drawn {drawn} deg, tip says {got:.1f}"
+
+
+def test_H19_arrow_named_twice_counts_once():
+    spots = [(100, 200), (380, 410), (400, 200)]
+    png = draw_scene(seven_arrows(spots, [0, 20, 135]))
+    # the model named the best arrow twice, 4 px apart
+    named = [spots[0], (spots[0][0] + 4, spots[0][1] + 3), spots[1], spots[2]]
+    picked = pick_arrows(png, STAR, named, 2)
+    assert len(picked) == 2, picked
+    assert sum(near(p, spots[0]) for p in picked) == 1, picked
+    assert sum(near(p, spots[1]) for p in picked) == 1, picked
+
+
+def test_H20_point_beside_arrow_skipped():
+    center = (250, 235)
+    png = draw_scene([(center[0], center[1], 0.0)], star=None)
+    image = decode_png(png)
+    beside = (center[0] + 5, center[1] + 38)  # ~28 px off the shape, inside the crop
+    assert arrow_at(image, center) is not None  # the arrow itself is found
+    assert arrow_at(image, beside) is None
+    assert pick_arrows(png, STAR, [beside], 1) == []
+
+
+def test_H21_small_flecks_skipped():
+    image = _blank()
+    draw = ImageDraw.Draw(image)
+    fleck = (250, 235)
+    # a notched fleck of ~50 px^2: arrow-shaped, but below MIN_AREA
+    draw.polygon(_shape(*fleck, 0.3, ARROW_SHAPE, 8), fill=ARROW_FILL, outline=OUTLINE, width=1)
+    specks = (120, 120)
+    for dx, dy in [(0, 0), (8, 3), (-6, 7), (4, -9), (-9, -4)]:
+        draw.rectangle((specks[0] + dx, specks[1] + dy, specks[0] + dx + 4, specks[1] + dy + 4),
+                       fill=(240, 230, 235))
+    png = _png(image)
+    assert arrow_at(decode_png(png), fleck) is None
+    assert arrow_at(decode_png(png), specks) is None
+    assert pick_arrows(png, STAR, [fleck, specks], 2) == []
+
+
+def test_H22_convex_blob_is_not_an_arrow():
+    image = Image.open(io.BytesIO(draw_scene([(100, 200, towards((100, 200), STAR))]))).convert("RGB")
+    # a pastel square: a light shape with no notch at all
+    ImageDraw.Draw(image).rectangle((360, 180, 400, 220), fill=ARROW_FILL, outline=OUTLINE, width=2)
+    png = _png(image)
+    assert arrow_at(decode_png(png), (380, 200)) is None
+    picked = pick_arrows(png, STAR, [(380, 200), (100, 200)], 2)
+    assert len(picked) == 1 and near(picked[0], (100, 200)), picked

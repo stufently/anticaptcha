@@ -178,3 +178,17 @@ def test_H08_max_tool_calls_default_unchanged(monkeypatch):
     # the flag keeps its place: only the budget value differs
     assert first.index("--max-tool-calls") == second.index("--max-tool-calls")
     assert len(first) == len(second)
+
+
+def test_H23_sixteen_arrows_accepted():
+    arrows = [{"x": 10 * i, "y": 1000 - 10 * i} for i in range(16)]
+    shape, parsed = parse_shape_arrows(json.dumps({"shape": {"x": 1, "y": 2}, "arrows": arrows}))
+    assert len(parsed) == 16 and parsed[15] == (150, 850)
+    with pytest.raises(ValueError):
+        parse_shape_arrows(json.dumps({"shape": {"x": 1, "y": 2}, "arrows": arrows + [{"x": 0, "y": 0}]}))
+
+
+def test_H24_budget_default_without_init():
+    # callers (and old tests) that build the classifier with object.__new__
+    # must still send the old --max-tool-calls 5
+    assert object.__new__(VisionLLMClassifier).max_tool_calls == 5
