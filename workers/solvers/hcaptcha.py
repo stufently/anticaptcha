@@ -6,6 +6,7 @@ import re
 import time
 from typing import Any, Dict, Optional
 
+import numpy as np
 from PIL import Image
 
 from workers.classifiers.vision_llm import VisionLLMClassifier
@@ -52,7 +53,13 @@ TASK_GRID = ".task-grid"
 TASK_IMAGE = ".task-image"
 GRID_TASKS = 9
 
-TASK_IMAGES_JS = "els => els.map(e => getComputedStyle(e).backgroundImage)"
+# The picture of a grid tile is the background of `.task-image .image`; the
+# `.task-image` itself has none (live DOM 2026-12-03), so reading it alone gave
+# nine "none" on every page and Next looked like it changed nothing.
+TASK_IMAGES_JS = """els => els.map(e => {
+    const image = e.querySelector('.image') || e;
+    return getComputedStyle(image).backgroundImage;
+})"""
 
 CHECKBOX_ELEMENT = "#checkbox"
 FRAME_TIMEOUT_MS = 20000
@@ -68,8 +75,19 @@ CHALLENGE_POLL_INTERVAL = 0.25
 
 MAX_ROUNDS = 3
 MAX_PAGES = 5
-MAX_REFRESHES = 3
+# Drag puzzles come up on about every third canvas page and are refreshed away,
+# so the budget is wider than the "something unknown" case alone would need.
+MAX_REFRESHES = 8
 OUTCOME_TIMEOUT = 10
+# A new page first draws a loading spinner on the canvas (seen live): a page is
+# answered only once two screenshots SETTLE_INTERVAL apart are equal and the
+# field is not the plain grey loading screen.
+SETTLE_INTERVAL = 0.4
+SETTLE_TIMEOUT = 8
+LOADING_GREY_SHARE = 0.8    # share of light neutral-grey pixels below the header
+HEADER_SHARE = 0.25         # top of the canvas that holds the task text
+# The model may think for over a minute; hCaptcha may replace the page meanwhile
+MAX_STALE = 2
 # The page sets the size of the canvas / grid: a bigger one is not screenshotted
 MAX_SHOT_SIDE = 1000
 
@@ -80,6 +98,35 @@ NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
 NUMBER = re.compile(r"\b(\d+|" + "|".join(NUMBER_WORDS) + r")\b", re.IGNORECASE)
 POINTS_LIMIT = 6    # vision_backends.POINTS_MAX
 ARROWS_LIMIT = 16   # vision_backends.ARROWS_MAX
+# Drag puzzles ("Drag the TWO shapes to their matching outlines", "Put the
+# correct piece in the missing spot", "Place the correct animal icon ..."):
+# clicking points cannot answer them, so they are refreshed without asking
+# the model.
+DRAG_PROMPT = re.compile(r"^\W*(drag|place|put|move|slide)\b", re.IGNORECASE)
+PROMPT_LOG_CHARS = 120
+
+STALE = "stale"     # _answer: the page changed under the answer, read it again
+
+
+def _log_prompt(prompt: str) -> str:
+    """The task text for the log: printable characters only, bounded."""
+    text = "".join(c if c.isprintable() else " " for c in prompt or "")
+    return text[:PROMPT_LOG_CHARS]
+
+
+def looks_loading(image_png: bytes) -> bool:
+    """The canvas shows hCaptcha's loading screen: below the task header the
+    field is almost all light neutral grey (a spinner on #ebebeb)."""
+    try:
+        pixels = np.asarray(Image.open(io.BytesIO(image_png)).convert("RGB")).astype(int)
+    except Exception:
+        return True
+    field = pixels[int(pixels.shape[0] * HEADER_SHARE):]
+    if not field.size:
+        return True
+    spread = field.max(axis=2) - field.min(axis=2)
+    grey = (spread < 12) & (field.mean(axis=2) > 200)
+    return float(grey.mean()) >= LOADING_GREY_SHARE
 
 
 class HcaptchaSolver(BaseSolver):
@@ -101,6 +148,7 @@ class HcaptchaSolver(BaseSolver):
         self._refreshes = 0
         self._owns_classifier = False
         self._token = None  # the token a wait saw, kept so it is not re-read
+        self._page = None   # the page of the challenge being solved (mouse clicks)
 
     async def setup(self):
         """Initialize solver: the vision classifier the challenge needs."""
@@ -290,7 +338,8 @@ class HcaptchaSolver(BaseSolver):
         if tasks == GRID_TASKS:
             kind, target = "grid", TASK_GRID
         elif canvases and not tasks:
-            kind, target = "canvas", CANVAS
+            kind = "drag" if DRAG_PROMPT.search(prompt) else "canvas"
+            target = CANVAS
         else:
             kind, target = "unsupported", None
         box = None
@@ -306,10 +355,10 @@ class HcaptchaSolver(BaseSolver):
         """What identifies the page on screen: the canvas pixels or the grid
         pictures. The prompt is the same on page 2, so it decides nothing."""
         ch = await self._read_challenge(root, deadline)
-        if ch["kind"] == "canvas":
+        if ch["kind"] in ("canvas", "drag"):
             shot = await self._screenshot(root.locator(CANVAS).first, deadline)
             if shot is not None:
-                return ("canvas", hashlib.sha256(shot).hexdigest())
+                return (ch["kind"], hashlib.sha256(shot).hexdigest())
         if ch["kind"] == "grid":
             images = await self._bounded(root.locator(TASK_IMAGE).evaluate_all(TASK_IMAGES_JS), deadline)
             return ("grid", tuple(images))
@@ -318,6 +367,7 @@ class HcaptchaSolver(BaseSolver):
     async def _solve_challenge(self, page, root) -> str:
         """Answer the challenge round after round until hCaptcha issues a token."""
         self._refreshes = 0
+        self._page = page  # canvas clicks go through page.mouse
         for round_no in range(MAX_ROUNDS):
             token = await self._play_round(page, root, round_no)
             if token:
@@ -341,14 +391,35 @@ class HcaptchaSolver(BaseSolver):
                     return self._token
                 if outcome == "retry":
                     return await self._settle_retry(page, root, before)
-                raise RuntimeError("hCaptcha: no outcome after verify")
+                # neither token nor error: the round is lost, a new task set
+                # is fetched instead of failing the whole task
+                print("hCaptcha: no outcome after verify, refreshing")
+                return await self._refresh(page, root, "no outcome after verify")
             change = await self._wait_page_change(page, root, before, stale_error)
             if change == "token":
                 return self._token
             if change == "retry":
                 return await self._settle_retry(page, root, before)
             if change != "changed":
-                raise RuntimeError("hCaptcha: page did not change after next")
+                print("hCaptcha: page did not change after next, refreshing")
+                return await self._refresh(page, root, "page did not change after next")
+        return None
+
+    async def _refresh(self, page, root, reason: str = "unsupported challenge type") -> Optional[str]:
+        """Press refresh (a new task set) and wait for it. The token if one
+        arrives meanwhile, else None; RuntimeError once MAX_REFRESHES is spent."""
+        if self._refreshes >= MAX_REFRESHES:
+            raise RuntimeError(f"hCaptcha: {reason}")
+        self._refreshes += 1
+        print(f"🔄 hCaptcha: refresh {self._refreshes}/{MAX_REFRESHES}")
+        before = await self._fingerprint(root)
+        await self._click(root.locator(REFRESH_BUTTON).first)
+        # a refresh is not a page: wait for the new task, but a refresh that
+        # shows the same kind of task again is not an error
+        if await self._wait_page_change(
+            page, root, before, await self._error_visible(root)
+        ) == "token":
+            return self._token
         return None
 
     async def _settle_retry(self, page, root, before) -> Optional[str]:
@@ -362,32 +433,83 @@ class HcaptchaSolver(BaseSolver):
     async def _answer_page(self, page, root, round_no: int, page_no: int) -> Optional[str]:
         """Click the answer to the page on screen; refresh what cannot be
         answered. None once answered; the token if one arrives on a refresh."""
+        stale = 0
         while True:
             ch = await self._read_challenge(root)
             print(
                 f"🎯 hCaptcha round {round_no + 1}/{MAX_ROUNDS} page {page_no + 1}: "
-                f"kind={ch['kind']}"
+                f"kind={ch['kind']} prompt={_log_prompt(ch['prompt'])!r}"
             )
-            if ch["kind"] != "unsupported" and await self._answer(root, ch):
+            answered = False
+            if ch["kind"] not in ("unsupported", "drag"):
+                answered = await self._answer(root, ch)
+            if answered is STALE and stale < MAX_STALE:
+                stale += 1
+                print("hCaptcha: the page changed under the answer, reading it again")
+                continue
+            if answered is True:
                 return None
-            if self._refreshes >= MAX_REFRESHES:
-                raise RuntimeError("hCaptcha: unsupported challenge type")
-            self._refreshes += 1
-            print(f"🔄 hCaptcha: refresh {self._refreshes}/{MAX_REFRESHES}")
-            before = await self._fingerprint(root)
-            await self._click(root.locator(REFRESH_BUTTON).first)
-            # a refresh is not a page: wait for the new task, but a refresh that
-            # shows the same kind of task again is not an error
-            if await self._wait_page_change(
-                page, root, before, await self._error_visible(root)
-            ) == "token":
+            stale = 0
+            if ch["kind"] == "drag":
+                print("hCaptcha: drag puzzle, refreshing")
+            if await self._refresh(page, root) is not None:
                 return self._token
 
-    async def _answer(self, root, ch) -> bool:
-        """Click the answer; False when there is nothing to click."""
-        if ch["kind"] == "grid":
-            return await self._answer_grid(root, ch)
-        return await self._answer_canvas(root, ch)
+    async def _answer(self, root, ch):
+        """Click the answer: True once clicked, False when there is nothing to
+        click (refresh), STALE when the page changed under it (read again).
+
+        A click that fails is never the end of the task: the page went away
+        while the model was thinking (seen live: a 75 s answer, the canvas
+        replaced by a grid, and `Locator.click` timing out on the gone canvas).
+        """
+        try:
+            if ch["kind"] == "grid":
+                return await self._answer_grid(root, ch)
+            return await self._answer_canvas(root, ch)
+        except RuntimeError:
+            raise  # the classifier is unavailable: that ends the solve
+        except Exception as exc:
+            print(f"hCaptcha: answer click failed ({type(exc).__name__}), reading the page again")
+            return STALE
+
+    async def _settled_shot(self, locator, check_loading: bool) -> Optional[bytes]:
+        """Screenshot of `locator` once the page has finished drawing: two
+        shots SETTLE_INTERVAL apart are equal and (canvas) not the loading
+        screen. None when it does not settle in SETTLE_TIMEOUT, or is still
+        loading then."""
+        deadline = time.monotonic() + SETTLE_TIMEOUT
+        last = await self._screenshot(locator)
+        while True:
+            await asyncio.sleep(SETTLE_INTERVAL)
+            shot = await self._screenshot(locator)
+            if shot is None:
+                return None
+            loading = check_loading and looks_loading(shot)
+            if shot == last and not loading:
+                return shot
+            if time.monotonic() >= deadline:
+                # a picture that never stops moving is still a picture
+                return None if loading else shot
+            last = shot
+
+    async def _still_shows(self, locator, shot: bytes) -> bool:
+        """The page still shows what was screenshotted for the model."""
+        try:
+            return await self._screenshot(locator) == shot
+        except Exception:
+            return False
+
+    async def _click_at(self, locator, x: float, y: float) -> None:
+        """A real mouse click at (x, y) CSS px inside `locator`, positioned from
+        a fresh bounding box: no actionability wait that can hang on a canvas
+        hCaptcha has just replaced."""
+        box = await self._bounded(locator.bounding_box())
+        if not box:
+            raise LookupError("hCaptcha: the canvas is gone")
+        x = min(max(x, 0), box["width"] - 1)
+        y = min(max(y, 0), box["height"] - 1)
+        await self._bounded(self._page.mouse.click(box["x"] + x, box["y"] + y))
 
     @staticmethod
     def _count(prompt: str, limit: int) -> int:
@@ -417,10 +539,11 @@ class HcaptchaSolver(BaseSolver):
                 f"hCaptcha: vision classifier unavailable ({type(exc).__name__})"
             ) from None
 
-    async def _answer_canvas(self, root, ch) -> bool:
+    async def _answer_canvas(self, root, ch):
         canvas = root.locator(CANVAS).first
-        shot = await self._screenshot(canvas)
+        shot = await self._settled_shot(canvas, check_loading=True)
         if shot is None:
+            print("hCaptcha: the canvas did not finish loading")
             return False
         shot_w, shot_h = Image.open(io.BytesIO(shot)).size
         classifier = self._classifier()
@@ -451,24 +574,30 @@ class HcaptchaSolver(BaseSolver):
             print(f"hCaptcha: {len(picked)} point(s) located")
         if not picked:
             return False
+        if not await self._still_shows(canvas, shot):
+            return STALE
         box = ch["box"]
-        for x, y in picked:
-            position = {
-                "x": min(max(x * box["width"] / shot_w, 0), box["width"] - 1),
-                "y": min(max(y * box["height"] / shot_h, 0), box["height"] - 1),
-            }
-            await self._click(canvas, position=position)
+        clicks = [(x * box["width"] / shot_w, y * box["height"] / shot_h) for x, y in picked]
+        # coordinates only (CSS px of the canvas), never the model's text
+        print("hCaptcha: clicking " + ", ".join(f"({x:.0f},{y:.0f})" for x, y in clicks)
+              + f" on a {box['width']:.0f}x{box['height']:.0f} canvas")
+        for x, y in clicks:
+            await self._click_at(canvas, x, y)
         return True
 
-    async def _answer_grid(self, root, ch) -> bool:
-        shot = await self._screenshot(root.locator(TASK_GRID).first)
+    async def _answer_grid(self, root, ch):
+        grid = root.locator(TASK_GRID).first
+        shot = await self._settled_shot(grid, check_loading=False)
         if shot is None:
+            print("hCaptcha: the grid did not finish loading")
             return False
         indices = await self._vision(self._classifier().classify_tiles(shot, ch["prompt"], "3x3"))
         if indices is None:
             return False
         picked = list(dict.fromkeys(i for i in indices if type(i) is int and 0 <= i < GRID_TASKS))
-        print(f"hCaptcha: {len(picked)} tile(s) selected")
+        print(f"hCaptcha: {len(picked)} tile(s) selected: {picked}")
+        if picked and not await self._still_shows(grid, shot):
+            return STALE
         for idx in picked:
             await self._click(root.locator(TASK).nth(idx))
         return bool(picked)

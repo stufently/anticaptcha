@@ -357,7 +357,7 @@ def test_H13_unsupported_refresh_then_error():
     refreshes, submits = asyncio.run(
         _run(_dom("Drag the piece", field=_four_tasks(), script=REFRESH_SCRIPT, init=""), body)
     )
-    assert refreshes == hcaptcha_mod.MAX_REFRESHES == 3
+    assert refreshes == hcaptcha_mod.MAX_REFRESHES == 8
     assert submits == []
     assert stub.calls == []
 
@@ -485,7 +485,7 @@ def test_H17_late_token_while_waiting_for_challenge(monkeypatch):
     assert ch["kind"] == "unsupported" and ch["box"] is None, ch
     assert shots == []
     assert stub.calls == []
-    assert refreshes == 3
+    assert refreshes == hcaptcha_mod.MAX_REFRESHES
 
 
 # --- mutation-run follow-ups --------------------------------------------------
