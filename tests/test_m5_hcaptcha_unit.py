@@ -218,8 +218,16 @@ function onSubmit(n) {
   if (window.__page === 1) {
     window.__page = 2;
     window.__pageTwoAt = window.__clicks.length;
-    drawImage('%B%');
-    setSubmit('Skip Challenge, page 2 of 2');
+    window.__ready = false;
+    // page 2 loads with a gap: no canvas for a while, which is not a new page
+    const field = document.getElementById('field');
+    const html = field.innerHTML;
+    field.innerHTML = '';
+    setTimeout(function () {
+      field.innerHTML = html;
+      drawImage('%B%');
+      setSubmit('Skip Challenge, page 2 of 2');
+    }, 600);
   } else {
     setTimeout(function () { setToken('%TOKEN%'); }, 200);
   }
@@ -234,10 +242,13 @@ function onSubmit(n) {
 
     async def body(page):
         token = await _solver(stub)._solve_challenge(page, page)
-        return token, await page.evaluate("[window.__clicks, window.__pageTwoAt, window.__submits]")
+        return token, await page.evaluate(
+            "[window.__clicks, window.__pageTwoAt, window.__submits, window.__refreshes]"
+        )
 
-    token, (clicks, page_two_at, submits) = asyncio.run(_run(html, body))
+    token, (clicks, page_two_at, submits, refreshes) = asyncio.run(_run(html, body))
     assert token == TOKEN
+    assert refreshes == 0  # the loading gap was waited out, not refreshed away
     assert submits == ["Next Challenge, page 1 of 2", "Verify Answers"]
     assert [c[0] for c in stub.calls] == ["locate_shape_and_arrows"] * 2
     first, second = clicks[:page_two_at], clicks[page_two_at:]
@@ -398,6 +409,16 @@ def test_H15_setup_creates_classifier(monkeypatch):
     lazy = solver._classifier()
     assert isinstance(lazy, VisionLLMClassifier) and solver._classifier() is lazy
     assert lazy.vision_model == "qwen4-max" and lazy.max_tool_calls == 10
+
+    # cleanup removes the temp dir of a classifier the solver made, and only that
+    temp_dir = lazy.temp_dir
+    assert temp_dir.exists()
+    asyncio.run(solver.cleanup())
+    assert not temp_dir.exists() and solver.vision_classifier is None
+    preset = StubVision()
+    solver = _solver(preset)
+    asyncio.run(solver.cleanup())
+    assert solver.vision_classifier is preset
 
 
 def test_H16_feathers_uses_locate_points():
