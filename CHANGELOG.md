@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed — 2026-12-09
+- docker-compose: воркер больше не висит в `unhealthy`. Он наследовал из образа
+  `HEALTHCHECK` API (`curl http://localhost:8000/health`), а HTTP не слушает.
+  Теперь проверяется heartbeat (`python -m workers.heartbeat --check --max-age 300`,
+  `start_period` 600 с — как startup/liveness-пробы Helm-чарта), и включён
+  `init: true`: без него python в роли PID 1 копил зомби Chromium и драйвера.
+  Heartbeat-файл лежит на tmpfs `/run/anticaptcha`, который очищается при каждом
+  старте: после рестарта отметка прежнего процесса не выдаёт себя за живой воркер.
+
 ## [1.4.5] — 2026-12-03
 
 ### Added — 2026-12-03

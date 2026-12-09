@@ -14,6 +14,10 @@
 - База — только SQLite: файл `ANTICAPTCHA_DATABASE_PATH=/app/data/anticaptcha.db`
   на именованном томе `anticaptcha-data`, общем для API и воркера. Других
   бэкендов БД код не поддерживает (`app/database.py` строит `sqlite:///...`).
+- Healthcheck воркера — свежесть heartbeat-файла (`python -m workers.heartbeat
+  --check --max-age 300`), а не `curl :8000/health` из образа: HTTP воркер не
+  слушает. Файл — на tmpfs `/run/anticaptcha` (пуст после каждого старта, чужая
+  отметка прошлого процесса не проходит). `init: true` подбирает зомби Chromium.
 - Воркер — один (`replicas: 1`, фиксированный `container_name`): задачи
   разбирает один процесс, масштабировать его через `--scale` нельзя.
 - Каталоги `./app` и `./workers` смонтированы поверх кода образа (`:ro`): правка

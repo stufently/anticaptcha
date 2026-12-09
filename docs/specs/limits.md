@@ -188,6 +188,11 @@ inclusive: `max_active_tasks_per_key=0` still means "no limit".
 - **Chart:** `startupProbe` 10 s × 60 (600 s budget for model loading) and
   `livenessProbe` 30 s × 3 with `maxAgeSeconds: 300`, both removed by
   `worker.livenessProbe.enabled: false`
+- **Docker Compose:** file `/run/anticaptcha/worker-heartbeat` on a 64 KiB
+  tmpfs (emptied on every container start, so a stamp from the previous
+  process never passes after a restart); `healthcheck` runs the same probe with
+  `--max-age 300`, every 30 s, timeout 10 s, 3 retries, `start_period` 600 s.
+  The image `HEALTHCHECK` (`curl :8000/health`) is for the API only
 - `maxAgeSeconds` must stay above `ANTICAPTCHA_TASK_TIMEOUT` (120 s), otherwise
   a long solve looks like a dead worker
 

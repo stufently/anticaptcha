@@ -41,6 +41,7 @@ services:
       - ANTICAPTCHA_DATABASE_PATH=/app/data/anticaptcha.db
       - ANTICAPTCHA_MODELS_DIR=/app/models
       - ANTICAPTCHA_LOG_LEVEL=INFO
+      - ANTICAPTCHA_WORKER_HEARTBEAT_FILE=/run/anticaptcha/worker-heartbeat
       # No ANTICAPTCHA_ADMIN_TOKEN: the worker opens client pages in a browser
       # and never needs the API-only admin credential (as in the Helm chart)
       # Optional: Vision LLM key (reCAPTCHA v2 tiles, SmartCaptcha text task)
@@ -50,6 +51,20 @@ services:
       - ./workers:/app/workers:ro
       - ./app:/app/app:ro
     restart: unless-stopped
+    # Reap orphaned Chromium/driver children: python as PID 1 leaves zombies
+    init: true
+    # The image HEALTHCHECK polls the API on :8000, but the worker serves no
+    # HTTP. Check its heartbeat file instead, as the Helm chart probes do.
+    # The file lives on a tmpfs, emptied on every start: after a restart a
+    # stamp left by the previous process must not pass for a live worker.
+    tmpfs:
+      - /run/anticaptcha:mode=1777,size=64k
+    healthcheck:
+      test: ["CMD", "python", "-m", "workers.heartbeat", "--check", "--max-age", "300"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 600s
     depends_on:
       - anticaptcha-api
     networks:
