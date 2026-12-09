@@ -27,6 +27,9 @@ env/
 models/*.pt
 models/*.pth
 models/*.onnx
+# mount points for model volumes when the whole repo is bind-mounted on /app
+/models/
+/easyocr_models/
 
 # Logs
 *.log

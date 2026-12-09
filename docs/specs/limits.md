@@ -209,8 +209,10 @@ inclusive: `max_active_tasks_per_key=0` still means "no limit".
   Anything else refuses the answer and moves on to the next backend.
 
 ### ML Models
-- **Yolo:** yolov8n-cls.pt (6 MB)
-- **EasyOCR:** Auto-downloaded (~100 MB)
+- **YOLO:** `yolov8n.pt`, `yolov8s.pt` in `/app/models` of the image (downloaded
+  at build from ultralytics/assets v8.3.0, SHA256-checked)
+- **EasyOCR:** `craft_mlt_25k.pth`, `english_g2.pth` in `/app/easyocr_models`
+  (`EASYOCR_MODULE_PATH`) of the image, ~100 MB; runtime download disabled
 
 ## CAPTCHA Limitations
 
