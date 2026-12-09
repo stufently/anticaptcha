@@ -25,7 +25,7 @@
 
 ### Task types
 `recaptcha_v2`, `recaptcha_v3`, `hcaptcha`, `image_text`, `turnstile`,
-`yandex_smartcaptcha`, `slider` (`TaskType` in `app/schemas/task.py`, details and
+`cloudflare_managed`, `yandex_smartcaptcha`, `slider` (`TaskType` in `app/schemas/task.py`, details and
 limits per type — README, «Типы задач»).
 
 ### Pending (Optional)

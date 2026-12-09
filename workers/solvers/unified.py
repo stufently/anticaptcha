@@ -223,11 +223,16 @@ class UnifiedCaptchaSolver:
 
                 result = await solver.solve(input_data)
 
-                return {
-                    "success": result.get("token") is not None,
+                response = {
+                    # token solvers report a token; cloudflare_managed reports
+                    # success with cookies instead
+                    "success": result.get("token") is not None or result.get("success") is True,
                     "type": captcha_type,
                     "token": result.get("token")
                 }
+                if "cookies" in result:
+                    response["cookies"] = result["cookies"]
+                return response
             else:
                 # New interface: solve(page, challenge_element, **kwargs) -> bool
                 success = await solver.solve(page, None, **kwargs)

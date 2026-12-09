@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Added — 2026-12-09
+- Тип задачи `cloudflare_managed`: Cloudflare managed challenge («Just a
+  moment...») перед всем сайтом (`workers/solvers/managed_challenge.py`). Воркер
+  открывает `page_url` и ждёт, пока страница сама пройдёт проверку (кликов нет).
+  Успех — челлендж был на странице, его разметки и заголовка больше нет, а браузер
+  отправляет на этот URL cookie `cf_clearance`, два опроса подряд на одном URL и
+  одном документе. Страница без челленджа 10 с — сразу ошибка. Результат — только
+  cookies Cloudflare из списка известных имён, итоговый URL и User-Agent.
+  `page_url` проходит SSRF-guard, `proxy` — та же проверка, что у SmartCaptcha;
+  страница и контекст прокси закрываются на любом исходе. Ошибка навигации не
+  повторяет URL (токены в query). Тип есть в `TaskType`, README и
+  `docs/specs/limits.md`.
+  Библиотечная обёртка `workers/solvers/unified.py` считает успехом и
+  `success: true` без токена и передаёт `cookies`.
+
 ### Fixed — 2026-12-09
 - docker-compose: воркер больше не висит в `unhealthy`. Он наследовал из образа
   `HEALTHCHECK` API (`curl http://localhost:8000/health`), а HTTP не слушает.

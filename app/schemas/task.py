@@ -12,6 +12,7 @@ class TaskType(str, Enum):
     HCAPTCHA = "hcaptcha"
     IMAGE_TEXT = "image_text"
     TURNSTILE = "turnstile"
+    CLOUDFLARE_MANAGED = "cloudflare_managed"
     YANDEX_SMARTCAPTCHA = "yandex_smartcaptcha"
     SLIDER = "slider"
 

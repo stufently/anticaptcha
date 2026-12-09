@@ -18,6 +18,7 @@ from workers.solvers.recaptcha import RecaptchaV2Solver, RecaptchaV3Solver
 from workers.solvers.hcaptcha import HcaptchaSolver
 from workers.solvers.image_text import ImageTextSolver
 from workers.solvers.turnstile import TurnstileSolver
+from workers.solvers.managed_challenge import CloudflareManagedSolver
 from workers.solvers.smartcaptcha import SmartCaptchaSolver
 from workers.solvers.slider import SliderCaptchaSolver
 
@@ -29,6 +30,7 @@ SOLVERS = {
     "hcaptcha": HcaptchaSolver,
     "image_text": ImageTextSolver,
     "turnstile": TurnstileSolver,
+    "cloudflare_managed": CloudflareManagedSolver,
     "yandex_smartcaptcha": SmartCaptchaSolver,
     "slider": SliderCaptchaSolver,
 }

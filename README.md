@@ -166,6 +166,7 @@ curl -X POST http://localhost:8000/api/v1/task \
 | `recaptcha_v3` | reCAPTCHA v3 (invisible) | возвращает токен; score назначает Google, гарантий по нему нет |
 | `recaptcha_v2` | reCAPTCHA v2 (плитки) | чекбокс работает (проверено тестовым ключом Google); картиночный челлендж решается **только с включённым vision LLM**, а на реальных сайтах с датацентрового IP успех не гарантирован |
 | `yandex_smartcaptcha` | Yandex SmartCaptcha | чекбокс, слайдер и невидимый режим возвращают токен; текстовое задание решается через vision LLM (нужен ключ; до 3 раундов на задачу, дедлайн опроса 75 с), точность зависит от сложности ключа SmartCaptcha; с датацентрового IP Яндекс не принимает даже верные ответы — нужен резидентный `proxy`; силуэты не решаются |
+| `cloudflare_managed` | Cloudflare managed challenge («Just a moment...») перед всем сайтом | ждёт, пока страница сама пройдёт проверку, кликов нет (интерактивный вариант кончается таймаутом). Поля: `page_url` (тот же SSRF-guard), опционально `proxy` (как у SmartCaptcha) и `timeout` (5–300 с, по умолчанию 120); `site_key` не нужен. Успех — челлендж был на странице, а теперь нет его разметки челленджа и его заголовка, и браузер отправляет на итоговый URL cookie `cf_clearance` (два опроса подряд); результат — `{"success": true, "cookies": [...], "url": "...", "user_agent": "...", "elapsed": ...}`, в `cookies` только cookies Cloudflare из списка (`cf_clearance`, `__cf_bm`, `__cflb`, `_cfuvid`, `__cfruid`, `__cfseq`, `__cfwaitingroom`, `cf_chl_*`), cookies сайта не возвращаются. `render_mode` не поддерживается. `cf_clearance` привязан к User-Agent и IP: запросы с ним — с тем же UA и того же IP (того же `proxy`) |
 | `slider` | Slider CAPTCHA | универсальный солвер для слайдер CAPTCHA (AliExpress, Alibaba и др.); имитирует человеческое движение с кривой, ускорением и джиттером; до 3 попыток на задачу. Поля: `page_url` (тот же SSRF-guard), опционально `handle_selector`/`track_selector` (строка или список строк); `site_key` не нужен. Успех — на странице не осталось видимой ручки слайдера (трек может остаться) или Alibaba nc показывает «пройдено», см. ниже; результат — `{"success": true, "cookies": [...], "url": "...", "user_agent": "..."}`, см. ниже; иначе задача `failed` |
 
 Поля `input_data` для браузерных типов:
@@ -174,9 +175,9 @@ curl -X POST http://localhost:8000/api/v1/task \
 |---|---|---|
 | `site_key` | да | ключ сайта; 1–100 символов из `[A-Za-z0-9_-]`, иначе задача падает с `ValueError` |
 | `page_url` | да | страница с виджетом. Проходит SSRF-guard: loopback, приватные, неразрешимые адреса и схемы кроме http/https отвергаются. Guard проверяет только сам `page_url`: редиректы, переходы и запросы загруженной страницы (режим `page`) он не видит, поэтому исходящий трафик воркера ограничивайте и на уровне сети (NetworkPolicy; в чарте — `networkPolicy.enabled: true`) |
-| `render_mode` | нет | `page` (по умолчанию, если поля нет или оно `null`) или `widget` — см. ниже |
+| `render_mode` | нет | `page` (по умолчанию, если поля нет или оно `null`) или `widget` — см. ниже; `slider` и `cloudflare_managed` поле не читают |
 | `action` | нет | только для `recaptcha_v3`, по умолчанию `submit` |
-| `proxy` | нет | для `yandex_smartcaptcha`: `scheme://[user:pass@]host:port`; `http`, `https` или `socks5` (SOCKS5 только без логина); `null` — без прокси |
+| `proxy` | нет | для `yandex_smartcaptcha` и `cloudflare_managed`: `scheme://[user:pass@]host:port`; `http`, `https` или `socks5` (SOCKS5 только без логина); `null` — без прокси |
 
 Для `slider` поле `input_data` может содержать:
 

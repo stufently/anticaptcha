@@ -9,6 +9,7 @@ keywords:
   - recaptcha
   - hcaptcha
   - turnstile
+  - cloudflare
   - vision-llm
   - yolo
 maintainers:

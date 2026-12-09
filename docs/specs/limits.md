@@ -254,6 +254,24 @@ inclusive: `max_active_tasks_per_key=0` still means "no limit".
 - May fail on strict sites
 - No ML model needed typically
 
+### Cloudflare managed challenge (`cloudflare_managed`)
+- Waits only, never clicks: an interstitial that turns interactive ends with a
+  timeout. Poll every 1 s; `timeout` 5–300 s (default 120), still bounded by
+  `ANTICAPTCHA_TASK_TIMEOUT`; navigation 30 s.
+- Success = challenge markup was seen first (JavaScript Detections set
+  `cf_clearance` on ordinary pages too; a title alone does not count), then for
+  2 polls in a row on the same document (URL and `performance.timeOrigin`): no challenge markup (challenge form/containers, `window._cf_chl_opt`; not
+  the challenge-platform script, which JavaScript Detections put on cleared
+  pages too), no challenge title, and a `cf_clearance` cookie the browser sends
+  to the page URL. DOM and cookies of a poll must belong to one document
+  (`performance.timeOrigin`); cookies partitioned (CHIPS) under another
+  top-level site or a cross-site frame are ignored.
+- A page that shows no challenge for 10 s fails at once.
+- Result: only Cloudflare cookies sent to the page URL (allow-list
+  `cf_clearance`, `__cf_bm`, `__cflb`, `_cfuvid`, `__cfruid`, `__cfseq`,
+  `__cfwaitingroom`, `cf_chl_*`), the final URL and the User-Agent
+  (`cf_clearance` is bound to UA and IP).
+
 ## Scaling Limits
 
 Current architecture is designed for **single user, local use**. For scaling:
